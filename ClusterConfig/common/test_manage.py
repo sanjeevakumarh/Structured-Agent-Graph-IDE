@@ -29,6 +29,20 @@ class SafetyTests(unittest.TestCase):
         self.patch.stop()
         self.temp.cleanup()
 
+    def test_liveness_sends_one_request_per_node(self):
+        for node in fixtures.NODES:
+            self.args.node = node
+            c = m.Cluster(self.args)
+            c.key = lambda _: 'test'
+            if c.role == 'worker':
+                c.native.write_text(m.yaml.safe_dump({'models': c.desired}))
+            with self.subTest(node=node), patch.object(m, 'api', return_value={
+                    'choices': [{'message': {'content': 'hi'}}], 'data': [{'embedding': [1.0]}]}) as api:
+                c.liveness()
+                api.assert_called_once()
+                if c.role == 'gateway':
+                    self.assertEqual(api.call_args.args[2]['model'].split('/')[0], node)
+
     def test_all_profiles(self):
         for node in fixtures.NODES:
             self.args.node = node
@@ -53,6 +67,7 @@ class SafetyTests(unittest.TestCase):
         import copy
         import yaml
         config = yaml.safe_load((m.REPO / f'config/{fixtures.GATEWAY}.yaml').read_text())
+        config['catalog_overlays'] = []
         baseline = m.gateway_routes(config, m.REPO / 'config')
         extra = copy.deepcopy(config)
         extra['catalog_overlays'] = ['abliterated']

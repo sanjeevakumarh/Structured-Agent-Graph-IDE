@@ -1,16 +1,55 @@
 # Local AI cluster
 
-The Mac routes language requests through LiteLLM. Its [cluster configuration](config/macmini.yaml) lists the machines that participate. Each machine's own YAML defines what it runs. Run commands from the `ClusterConfig` directory on the machine named in each step.
+## Quickstart
 
-**Already deployed?** Start at [switch modes](#4-switch-modes) for daily use or [change membership](#5-change-membership) to test a smaller cluster.
+Run commands from `ClusterConfig`. On a new machine, complete the [first-install prerequisites](#first-install-prerequisites) first.
 
-## 1. Choose the nodes and models
+1. **Set up each node once.** Run its own script, for example `./setup-gmini.sh` on Gmini. Set up the workers and edges first, then run `./setup-macmini.sh` on the gateway Mac. Setup prepares all modes listed in each node’s YAML.
+2. **Switch from your controller.** Pause submissions and close media tunnels. Pick one mode and run the command for your platform:
 
-Edit `nodes` in **the Mac checkout**. For example, to work with just the Mac and Z820:
+   | From | Example |
+   |---|---|
+   | Mac | `./cluster-mode.sh video-abliterated` |
+   | Windows PowerShell | `.\cluster-mode.ps1 video-abliterated` |
 
-```yaml
-nodes: [z820, macmini]
-```
+   The four choices are `general`, `general-abliterated`, `video`, and `video-abliterated`. Switching uses the installed files. To see what is running, use `status` in place of the mode.
+
+## First-install prerequisites
+
+- Put the reviewed checkout on every participating machine. Set `nodes` in the [Mac inventory](config/macmini.yaml). On each controller, copy [cluster.example.json](config/cluster.example.json) to `config/cluster.local.json` and set its SSH targets and remote checkout path.
+- Make the Mac reachable over SSH before worker setup so new workers can obtain the shared key. A worker fetching its key directly needs the same private SSH settings with a gateway target it can reach. Windows whole-cluster setup distributes the key.
+- Install working GPU drivers where applicable, Tailscale, curl, and Python with PyYAML or uv. The Mac also needs uv and Ollama. On the video worker, set `media_storage` to encrypted, non-synced storage outside Git.
+- For a fresh installation, `./setup-gmini.sh --dry-run` previews Gmini’s baseline cleanup and mode assets. Review the legacy paths before setup. For a worker with a completed baseline, run its updated setup script once while idle to prepare the remaining catalogs.
+
+## Common operations
+
+| Task | Command |
+|---|---|
+| Set up the whole cluster from Windows | `.\cluster.ps1 setup` |
+| Add a new node | Run its setup script locally, then [add it to service](#add-or-remove-a-node-from-service). |
+| Check cluster health | `.\cluster.ps1 health` |
+| Test liveness | `.\cluster.ps1 validate` |
+| Switch only Z820 | `.\cluster-mode.ps1 video -Node z820` or `./cluster-mode.sh video --node z820` |
+| Preview a switch locally | `.\cluster-mode.ps1 video -DryRun` or `./cluster-mode.sh video --dry-run` |
+
+Liveness exercises one active serving path per node. The Mac tests its local route, and a worker serving ComfyUI answers through its media API. A failed switch stops at that member. Use `status` to see which members changed.
+
+## Add or remove a node from service
+
+1. To add a machine, finish its setup and check its local health first. To remove one, pause new requests and let active jobs finish.
+2. On the Mac, add or remove the name in `nodes` in [macmini.yaml](config/macmini.yaml). After current gateway requests finish, run `./setup-macmini.sh --apply-routes`. You can now shut down a removed node.
+
+Live health and mode commands use the edited list on their next run. Applying changed routes briefly restarts LiteLLM. A removed node’s services keep running locally until stopped.
+
+## Incremental updates
+
+| What changed? | Shortest update |
+|---|---|
+| Launcher or worker code | Put the reviewed change in the checkout that executes it. For a published update on a tracking branch, run `git pull --ff-only` in each affected checkout. For a local-only change, copy the reviewed files. For a whole-cluster code update, include the controller, gateway, and every participating node. The launchers execute the code already on those machines. |
+| One worker’s standard language model selection | Edit its YAML. If the requested weights and aliases are already staged, switch that node. For new weights or changed model settings, rerun its setup script locally (for example, `./setup-p520.sh`), then switch it with `.\cluster-mode.ps1 general -Node p520`. |
+| Aliases offered by the gateway | Bring the new aliases online on their workers first. Update the relevant YAML in the Mac checkout, wait for gateway requests to finish, then run `bash setup-macmini.sh --apply-routes` on the Mac. |
+
+## Configuration reference
 
 | To change | Edit |
 |---|---|
@@ -21,80 +60,6 @@ nodes: [z820, macmini]
 | Inference runtime versions | [versions.yaml](config/versions.yaml) |
 | SSH targets and remote checkout path | The controller's private `config/cluster.local.json`. Start from [cluster.example.json](config/cluster.example.json). |
 
-## 2. Deploy the baseline once
-
-1. Put the reviewed checkout on each participating machine at the configured remote path. The controller invokes those copies over SSH. Install working GPU drivers, Tailscale, curl, and either Python 3.12 with PyYAML or uv. The Mac also needs uv and Ollama. Verify SSH access and host keys from the controller.
-2. On Windows, create the SSH settings if missing, then edit the copy:
-   ```powershell
-   if (!(Test-Path config/cluster.local.json)) { Copy-Item config/cluster.example.json config/cluster.local.json }
-   ```
-3. On each selected node, preview its baseline plan, for example `./setup-z820.sh --dry-run`. **Baseline setup can delete directories listed in `legacy_cleanup`, obsolete managed weights, and unused native model tags.** Review the plan before proceeding.
-4. In Windows PowerShell, from `ClusterConfig`, check the connection first:
-   ```powershell
-   .\cluster.ps1 health -OnlyNode macmini
-   ```
-   If the Mac is in the active list, reaching `=== macmini: health ===` confirms Windows read the Mac's inventory. An uninstalled gateway can still fail health at this point. If the Mac is outside the list, use a listed node's name instead.
-
-   For a **new baseline**, run `.\cluster.ps1 setup` after reviewing step 3. It uses the checkouts already on the selected nodes and deploys the gateway last if selected. For an **existing baseline**, skip setup. Once the services are ready, run:
-   ```powershell
-   .\cluster.ps1 health
-   .\cluster.ps1 validate
-   ```
-   Health checks availability and advertised models. Validate submits inference requests.
-
-## 3. Provision the modes you want
-
-**Language workers.** An installed General Purpose worker can reuse its managed standard catalog. A matching live selection keeps serving. A narrower selection saves the base catalog and requires an idle worker. To stage or refresh the standard catalog explicitly on a worker, use its YAML name:
-
-```bash
-NODE=gmini
-bash common/setup.sh --modes provision-catalog --node "$NODE" --catalog standard
-```
-
-**Optional abliterated catalog.** On that worker, provision the alternate weights. Pause submissions and wait for active models to unload before validation.
-
-```bash
-bash common/setup.sh --modes provision-catalog --node "$NODE" --catalog abliterated
-bash common/setup.sh --modes off --node "$NODE" --quiesced
-bash common/setup.sh --modes validate-catalog --node "$NODE" --catalog abliterated --quiesced
-```
-
-Validation leaves the worker off. Review the generated samples in `~/inference/config/catalogs/abliterated.compatibility.json`. If they pass your quality review, create `abliterated-reviewed.json` alongside it with the report's exact `config_sha256`, `"compatibility_pass": true`, and `"quality_pass": true`. On the Mac, set `catalog_overlays: [abliterated]` and apply routes as in step 5.
-
-**Optional video worker.** On Z820, use an encrypted, non-synced storage directory outside Git. Provisioning needs git, uv, flock, fuser and sudo access. With submissions paused:
-
-```bash
-bash common/setup.sh --modes provision-media --node z820 --storage "$HOME/PrivateVideo"
-bash common/setup.sh --modes off --node z820 --quiesced
-bash common/setup.sh --modes verify-media --node z820
-bash common/setup.sh --modes download-media --node z820 --bundle wan22-production
-bash common/setup.sh --modes download-media --node z820 --bundle wan22-community  # for video-abliterated
-```
-
-The runtime check verifies the accelerator. Clip quality and memory fit need a workflow test on the device. P520 remains a language worker by default; its experimental XPU media backend requires a separate checkpoint and workflow review.
-
-## 4. Switch modes
-
-From Windows PowerShell, preview a switch or check a single member:
-
-```powershell
-.\cluster-mode.ps1 video -Node z820 -DryRun
-.\cluster-mode.ps1 status -Node z820
-```
-
-Omit `-DryRun` to apply the selected mode. Omit `-Node` to use every enabled member. Both launchers use Python with PyYAML or the cached uv environment.
-
-From the Mac or Git Bash, use the same mode names. Pause submissions and close media tunnels before switching. Mode changes use provisioned files and stop on a busy worker.
-
-```bash
-./cluster-mode.sh video --dry-run
-./cluster-mode.sh general
-./cluster-mode.sh general-abliterated
-./cluster-mode.sh video
-./cluster-mode.sh video-abliterated
-./cluster-mode.sh status
-```
-
 | Mode | Gmini | P520 | Z820 |
 |---|---|---|---|
 | general | GPT-OSS 120B, Qwen3.6 35B with vision, Coder-Next | Qwen3.8 27B Q5 with vision | Qwen3.8 27B IQ4_XS or GPT-OSS 20B |
@@ -102,23 +67,17 @@ From the Mac or Git Bash, use the same mode names. Pause submissions and close m
 | video | General catalog for prompts and captions | General Q5 | Wan 2.2 A14B text/image-to-video with four-step adapters |
 | video-abliterated | Heretic GPT-OSS and Qwen3.6 with vision | Heretic Q5 | Community R1 image-to-video plus upstream A14B text-to-video |
 
-In all four modes the Mac routes language requests. Listed edge nodes serve their existing native models: Nano's Qwen3.5 4B and Ventuno Q's Qwen3 4B. A switch checks their advertised models. Use `--node z820` to switch just Z820. Offline previews use the controller's local copy of the Mac inventory. On the gateway Mac, router status runs locally. For an SSH failure, check the affected member’s target in that Mac’s private `config/cluster.local.json` with `ssh -o BatchMode=yes TARGET true`. If the node is intentionally offline, remove it from the gateway YAML’s `nodes` list.
+The Mac routes language requests in all four modes. Enabled edges serve their native models across modes.
 
-For ComfyUI, open a tunnel from your client using the video worker's SSH target:
+## Private video access
+
+Once the bundle is installed, switch the worker to the matching video mode. After ComfyUI starts, open a tunnel from your client using the video worker's SSH target:
 
 ```bash
 ssh -N -o ExitOnForwardFailure=yes -L 127.0.0.1:8188:127.0.0.1:8188 YOUR_VIDEO_SSH_TARGET
 ```
 
 Open `http://127.0.0.1:8188` and select the provisioned weights in your workflow.
-
-## 5. Change membership
-
-1. On the Mac, remove or add a name in `nodes`. Live health and mode commands read that list on their next run.
-2. Wait for current gateway requests to finish, then run `./setup-macmini.sh --apply-routes` on the Mac. Changed routes briefly restart LiteLLM. Worker services and downloads continue.
-3. From Windows, run `.\cluster.ps1 health -OnlyNode macmini`. **DEGRADED** means the gateway answered but a listed backend was unavailable or had a stale catalog. For a worker-specific check, use its name with `-OnlyNode`.
-
-A mode switch runs sequentially. If one worker fails, run `./cluster-mode.sh status` before retrying. Worker diagnostics are under `~/inference/config` and `~/inference/benchmarks`. On workers with provisioned modes, the retention marker blocks legacy cleanup and seed operations.
 
 ## Use the cluster from OpenCode on Windows
 
@@ -140,3 +99,18 @@ A mode switch runs sequentially. If one worker fails, run `./cluster-mode.sh sta
 4. In that same window, change directory to your project and run `opencode`. The default is Gmini's Qwen3-Coder-Next. Use `/models` to choose another available worker. A route can be advertised while its worker is downloading or serving video; select a worker currently serving its language catalog.
 
 For an alternate checkpoint, add its exact gateway alias to the example's model map after provisioning and enabling the alternate catalog. [OpenCode provider reference](https://opencode.ai/docs/providers/)
+
+## Command reference
+
+| Entry point | Actions and options |
+|---|---|
+| `cluster-mode.sh` / `cluster-mode.ps1` | Four mode names or `status`. Bash accepts `--node NAME`, `--dry-run`. PowerShell accepts `-Node NAME`, `-DryRun`. |
+| `cluster.ps1` | `setup`, `health`, `validate`, `benchmark`, `calibrate`. Use `-OnlyNode NAME` for individual checks or measurements. Single-node setup uses the node’s own script. `-Yes` approves setup or measurement prompts. |
+| `setup-<node>.sh` | Default or `--install` prepares the node. `--dry-run` previews. `--health` checks discovery, `--liveness` tests one serving path, `--validate` runs detailed checks. Use `--apply-routes` on the Mac and `--init-keys` for gateway key initialization. |
+| Measurement | `--benchmark`, `--calibrate`, `--model ALIAS`, `--backend BACKEND`. Calibration accepts `--cache-type` and `--apply` to write a measured recommendation. |
+| Baseline maintenance | `--seed`, `--migrate`, `--models`, `--cleanup`, `--reset`, `--uninstall`, `--purge`, `--start`, `--stop`. Some actions reconcile or prune weights. Multi-profile protection blocks incompatible operations. See `./setup-gmini.sh --help` for destructive effects, `--reclaim-first`, `--prune`, and `--yes`. |
+| Individual provisioning and diagnostics | `bash common/setup.sh --modes --help` lists the catalog, media, router, and inventory actions and their options. |
+
+### Detailed checkpoint testing
+
+For checkpoint compatibility and sample quality, pause clients on the chosen worker and run `bash common/setup.sh --modes off --node gmini --quiesced`, then `bash common/setup.sh --modes validate-catalog --node gmini --catalog abliterated --quiesced` (Gmini shown). Review the samples in `~/inference/config/catalogs/abliterated.compatibility.json` and switch back to the desired mode. Routine setup and cluster validation use liveness checks.

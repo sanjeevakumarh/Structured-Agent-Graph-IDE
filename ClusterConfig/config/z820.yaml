@@ -1,6 +1,7 @@
 # RTX A4500 20 GiB; Sandy Bridge Xeons have AVX but NO AVX2.
 node: z820
 role: worker
+media_storage: ~/PrivateVideo
 media_backend: cuda
 hardware:
   profile: nvidia

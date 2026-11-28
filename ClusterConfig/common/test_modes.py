@@ -85,7 +85,7 @@ class ModesTests(unittest.TestCase):
                 receipt.touch()
                 c = types.SimpleNamespace(role='worker', native=native, active=receipt,
                     desired={'one': {}, 'two': {}}, c={'modes': {'video': {'models': selection}}},
-                    endpoint='http://worker', key=lambda _: 'key', stop=Mock(),
+                    endpoint='http://worker', key=lambda _: 'key', stop=Mock(), wait_ready=Mock(),
                     service_path=lambda: service, service_owned=Mock())
                 def atomic(path, content):
                     path.write_bytes(content if isinstance(content, bytes) else content.encode())
@@ -107,6 +107,28 @@ class ModesTests(unittest.TestCase):
                         c.stop.assert_called_once()
                         self.assertEqual((cfg / 'catalogs/standard.yaml').read_text(), base)
                         self.assertEqual(list(yaml.safe_load(native.read_text())['models']), selection)
+
+    def test_existing_worker_setup_prepares_each_catalog_and_bundle(self):
+        for node in (fixtures.AMD, fixtures.XPU, fixtures.CUDA):
+            with self.subTest(node=node), tempfile.TemporaryDirectory() as tmp:
+                cfg = Path(tmp)
+                c = Mock(cfg=cfg, native=cfg / 'native', v={'version': 'test'})
+                c.c = fixtures.NODES[node]
+                c.a.dry_run = False
+                c.service_path.return_value = cfg / 'unit'
+                for path in (c.native, c.service_path(), cfg / 'seed-complete.json', cfg / 'worker.key'):
+                    path.touch()
+                with patch.object(m, 'ROOT', cfg), patch.object(m, 'active', side_effect=[True, False, False, False]), patch.object(m, 'idle'), patch.object(m, 'gpu_free'), patch.object(m, 'run') as run, patch.object(m, 'provision_catalog') as provision, patch.object(m, 'validate_catalog') as validation, patch.object(m, 'provision_media') as media, patch.object(m, 'verify_media'), patch.object(m, 'media_ready') as ready, patch.object(m, 'download_media') as bundles:
+                    m.setup_worker(c)
+                    c.reconcile.assert_not_called()
+                    self.assertEqual([call.args[1] for call in provision.call_args_list], ['standard', 'abliterated'])
+                    validation.assert_not_called()
+                    c.liveness.assert_called_once_with()
+                    self.assertEqual(run.call_args.args, ('sudo', 'systemctl', 'start', m.LLM))
+                    expected = {bundle for mode in c.c['modes'].values() for bundle in mode.get('bundles', [])}
+                    self.assertEqual({call.args[0] for call in bundles.call_args_list}, expected)
+                    self.assertEqual(media.call_count, bool(expected))
+                    self.assertEqual(ready.call_count, bool(expected))
 
     def test_idle_empty(self):
         with patch.object(m, 'http', side_effect=[{'running': []}, {'queue_running': [], 'queue_pending': []}]):

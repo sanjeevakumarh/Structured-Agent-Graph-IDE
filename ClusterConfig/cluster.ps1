@@ -78,14 +78,14 @@ $Nodes = foreach ($Name in $NodeNames) {
     @{Name=$Name; Target=$Target}
 }
 $RemoteEnv = 'export LC_ALL=C SYSTEMD_COLORS=0 SYSTEMD_PAGER=cat; '
-$Option = if ($Action -eq 'setup') { '--install' } else { "--$Action" }
+$Option = if ($Action -eq 'setup') { '--install' } elseif ($Action -eq 'validate') { '--liveness' } else { "--$Action" }
 if ($Yes -and $Action -in @('setup','calibrate','benchmark')) { $Option += ' --yes' }
 if ($Action -eq 'setup') {
     # Verify every checkout before destructive changes on any node.
     foreach ($Node in $Nodes) {
         $Version = & ssh @SSH -T $Node.Target "$RemoteEnv cd $Repo && bash common/setup.sh $($Node.Name) --version"
         if ($LASTEXITCODE -ne 0 -or (($Version -join ' ') -notmatch 'local-ai-cluster\s+v?0\.11\b')) {
-            throw "Setup aborted: $($Node.Name) does not have v0.11. Update its checkout first."
+            throw "Setup aborted: $($Node.Name) needs v0.11.2 or later for all-mode setup. Update its checkout first."
         }
     }
     # Preserve existing gateway keys and distribute the worker key privately.
@@ -109,6 +109,7 @@ $Results = foreach ($Node in $Nodes) {
     $TTY = if ($Action -in @('setup','benchmark','calibrate')) { '-tt' } else { '-T' }
     & ssh @SSH $TTY $Node.Target $Command | Out-Host
     $Code = $LASTEXITCODE
+    if ($Action -eq 'setup' -and $Code -ne 0) { throw "Setup stopped at $($Node.Name) (exit $Code)." }
     [pscustomobject]@{Node=$Node.Name; Status=if ($Code -eq 0) {'PASS'} elseif ($Action -eq 'health' -and $Roles[$Node.Name] -eq 'gateway' -and $Code -eq 3) {'DEGRADED'} else {'FAIL'}; ExitCode=$Code}
 }
 $Results | Format-Table -AutoSize

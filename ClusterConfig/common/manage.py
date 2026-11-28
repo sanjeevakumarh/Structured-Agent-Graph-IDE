@@ -33,12 +33,20 @@ from pathlib import Path
 import yaml
 
 REPO = Path(__file__).resolve().parents[1]
-RELEASE = '0.11.1'
+RELEASE = '0.11.2'
 MARK = '.local-ai-cluster'
 SERVICE = 'local-ai-inference.service'
 LABEL = 'local.cluster.gateway'
 SHA = re.compile(r'^[0-9a-f]{64}$')
 SAFE = re.compile(r'^[A-Za-z0-9_.-]+$')
+
+
+def configured_worker_catalog(profile, advertised):
+    if profile.get('role') != 'worker' or not advertised:
+        return False
+    standard = {alias for alias, spec in profile['models'].items() if spec.get('enabled', True)}
+    return advertised == standard or any(mode['runtime'] == 'llm' and set(mode['models']) == advertised
+                                         for mode in profile.get('modes', {}).values())
 
 
 def valid_alias(alias, node):
@@ -1016,9 +1024,11 @@ class Cluster:
             self.native.with_suffix('.previous.yaml').unlink(missing_ok=True)
             atomic(self.native, native_text); atomic(self.active, state_text)
             self.install_service(); self.start()
-            if self.role == 'worker': self.smoke_all()
+            if self.role == 'worker':
+                if getattr(self.a, 'action', None) != 'install':
+                    self.smoke_all()
             else:
-                self.validate_gateway()
+                self.liveness()
                 self.configure_gateway_serve()
         except BaseException as error:
             say('Deployment FAILED (no rollback): ' + str(error))
@@ -1049,6 +1059,29 @@ class Cluster:
                     fail('Ollama CLI missing; install vendor Ollama.')
                 run('ollama', 'pull', model, env=dict(os.environ, OLLAMA_HOST=base))
 
+    def liveness(self):
+        if self.role == 'gateway':
+            local = [alias for alias, r in self.c['routes'].items() if r['node'] == self.a.node]
+            if local:
+                self.validate_one(local[0])
+            else:
+                self.wait_ready()
+                say('PASS gateway API')
+            return
+        if self.role == 'edge':
+            alias, spec = next((a, m) for a, m in self.c['edge_models'].items() if m.get('enabled', True))
+            model, key = spec['id'], None
+        else:
+            alias = next(iter(yaml.safe_load(self.native.read_bytes())['models']))
+            model, key = alias, self.key('worker')
+        result = api(self.endpoint.rstrip('/') + '/v1/chat/completions', key,
+                     {'model': model, 'messages': [{'role': 'user', 'content': 'Say hello.'}],
+                      'max_tokens': 64, 'stream': False}, 600)
+        message = (result.get('choices') or [{}])[0].get('message', {})
+        if not (message.get('content') or message.get('reasoning_content') or message.get('reasoning')):
+            fail(f'{alias}: empty completion')
+        say(f'PASS {alias}: liveness')
+
     def validate_gateway(self):
         # Offline workers are allowed, but local routes and online routes must pass
         # through LiteLLM itself. Auth/protocol errors are not treated as offline.
@@ -1077,6 +1110,10 @@ class Cluster:
                     skipped.append(alias)
                     continue
                 if route['model'] not in ids:
+                    profile = yaml.safe_load((REPO / 'config' / (route['node'] + '.yaml')).read_text())
+                    if not old and configured_worker_catalog(profile, ids):
+                        say('Inactive catalog: ' + alias)
+                        continue
                     fail(f'Upstream {url} does not advertise {route["model"]}.')
                 self.a.model = alias
                 say(f'TEST {alias} via gateway')
@@ -1292,7 +1329,7 @@ class Cluster:
                     data = api(profile['url'].rstrip('/') + '/models', self.key('worker') if node_cfg['role'] == 'worker' else None, timeout=3)
                     advertised = {m['id'] for m in data['data']}
                     status = f'API reachable; advertised={sorted(advertised)}; missing={sorted(expected-advertised)}; extra/unrouted={sorted(advertised-expected)}'
-                    if profile.get('enabled') and expected - advertised:
+                    if expected - advertised and not configured_worker_catalog(node_cfg, advertised):
                         status = 'CATALOG DRIFT: ' + status
                         unreachable.append(node)
                 except (OSError, ValueError, RuntimeError) as e:
@@ -1400,7 +1437,7 @@ def main():
     parser.add_argument('--version', action='version', version='local-ai-cluster ' + RELEASE)
     parser.add_argument('node', choices=profiles())
     group = parser.add_mutually_exclusive_group()
-    for flag, helptext in [('apply-routes', 'Apply enabled Mac gateway routes without contacting workers'), ('install', 'Seed/reconcile: retire old inference assets first (default)'), ('seed', 'Same as install: clean desired-state deployment, no rollback'), ('migrate', 'Alias for clean seed deployment'), ('models', 'Sync desired models; remove obsolete managed weights first'), ('cleanup', 'Remove obsolete managed model directories'), ('reset', 'Rebuild managed runtime; preserve models/cache'), ('uninstall', 'Remove managed runtime/service; preserve weights'), ('purge', 'Remove managed runtime and owned weights; preserve keys/cache'), ('start', 'Start managed service'), ('stop', 'Stop managed service'), ('health', 'Read-only system/API health'), ('validate', 'Execute inference on configured models; optionally select --model'), ('benchmark', 'Benchmark all enabled models or select --model'), ('calibrate', 'Measure real long-context prompts; optionally select --model'), ('init-keys', 'Create local gateway and worker keys on Mac')]:
+    for flag, helptext in [('apply-routes', 'Apply enabled Mac gateway routes without contacting workers'), ('install', 'Set up this node for all configured modes (default)'), ('seed', 'Clean baseline deployment, no rollback'), ('migrate', 'Alias for clean seed deployment'), ('models', 'Sync desired models; remove obsolete managed weights first'), ('cleanup', 'Remove obsolete managed model directories'), ('reset', 'Rebuild managed runtime; preserve models/cache'), ('uninstall', 'Remove managed runtime/service; preserve weights'), ('purge', 'Remove managed runtime and owned weights; preserve keys/cache'), ('start', 'Start managed service'), ('stop', 'Stop managed service'), ('health', 'Read-only system/API health'), ('liveness', 'Test one local serving path'), ('validate', 'Execute inference on configured models; optionally select --model'), ('benchmark', 'Benchmark all enabled models or select --model'), ('calibrate', 'Measure real long-context prompts; optionally select --model'), ('init-keys', 'Create local gateway and worker keys on Mac')]:
         group.add_argument('--' + flag, dest='action', action='store_const', const=flag, help=helptext)
     parser.add_argument('--dry-run', action='store_true', help='Print desired state only; no managed changes')
     parser.add_argument('--yes', action='store_true', help='Approve listed managed operations noninteractively')
@@ -1422,11 +1459,25 @@ def main():
             fail('Python lacks safe tar extraction; upgrade Python or use uv Python 3.12.')
         c = Cluster(a)
         if a.dry_run:
-            c.plan()
+            if a.action == 'install' and c.role == 'worker':
+                from modes import setup_worker
+                if not (c.cfg / 'seed-complete.json').is_file():
+                    c.plan()
+                setup_worker(c)
+            else:
+                c.plan()
             say('Requested action: ' + a.action)
             return
-        if (c.cfg / 'modes-enabled.json').exists() and a.action not in ('health', 'validate', 'apply-routes'):
+        if (c.cfg / 'modes-enabled.json').exists() and a.action not in ('install', 'init-keys', 'health', 'liveness', 'validate', 'apply-routes'):
             c.require_single_profile()
+        if a.action == 'liveness':
+            if c.role == 'worker' and (c.cfg / 'media-install.json').is_file() and not c.service_active():
+                from modes import media_ready
+                media_ready(a.node)
+                say('PASS media runtime')
+            else:
+                c.liveness()
+            return
         if c.role == 'edge' and a.action in ('health', 'validate'):
             from edge import Edge
             Edge(c).dispatch()
@@ -1451,6 +1502,16 @@ def main():
                 c.init_keys()
             elif a.action in ('migrate','seed'):
                 c.reconcile()
+            elif a.action == 'install' and c.role == 'worker':
+                from modes import setup_worker
+                setup_worker(c)
+            elif a.action == 'install' and c.role == 'gateway':
+                c.init_keys()
+                if (c.cfg / 'seed-complete.json').is_file():
+                    c.apply_routes()
+                    c.liveness()
+                else:
+                    c.reconcile()
             elif a.action in ('install', 'models'):
                 c.reconcile(install=a.action == 'install')
             elif a.action in ('reset', 'purge', 'uninstall'):

@@ -53,7 +53,7 @@ class GatewayLifecycleTests(unittest.TestCase):
     def test_original_validation_failure_reported_without_rollback(self):
         c=self.c;c.pull_ollama=MagicMock();c.install_gateway=MagicMock();c.render_gateway=MagicMock(return_value={'new':True})
         c.service_active=MagicMock(return_value=False);c.stop=MagicMock();c.install_service=MagicMock();c.start=MagicMock()
-        c.validate_gateway=MagicMock(side_effect=RuntimeError('embedding test failed'));c.gateway_failure_log=MagicMock()
+        c.liveness=MagicMock(side_effect=RuntimeError('embedding test failed'));c.gateway_failure_log=MagicMock()
         with self.assertRaisesRegex(RuntimeError,'embedding test failed'):c.sync()
         c.gateway_failure_log.assert_called_once();c.stop.assert_called_once();c.start.assert_called_once()
         self.assertEqual(m.yaml.safe_load(c.native.read_text()),{'new':True})
@@ -61,7 +61,7 @@ class GatewayLifecycleTests(unittest.TestCase):
     def test_no_previous_config_backup(self):
         c=self.c;c.native.write_text('old: yes');c.native.with_suffix('.previous.yaml').write_text('stale: yes')
         c.pull_ollama=MagicMock();c.install_gateway=MagicMock();c.render_gateway=MagicMock(return_value={'new':True});c.service_active=MagicMock(return_value=False)
-        c.install_service=MagicMock();c.start=MagicMock();c.validate_gateway=MagicMock();c.sync()
+        c.install_service=MagicMock();c.start=MagicMock();c.liveness=MagicMock();c.sync()
         self.assertFalse(c.native.with_suffix('.previous.yaml').exists());self.assertEqual(m.yaml.safe_load(c.native.read_text()),{'new':True})
 
     def test_diagnostics_redacts_keys(self):
@@ -76,8 +76,8 @@ class GatewayLifecycleTests(unittest.TestCase):
 
     def test_gateway_recreates_service_and_validates(self):
         c=self.c;c.pull_ollama=MagicMock();c.install_gateway=MagicMock();c.render_gateway=MagicMock(return_value={});c.service_active=MagicMock(return_value=True)
-        c.stop=MagicMock();c.start=MagicMock();c.install_service=MagicMock();c.validate_gateway=MagicMock();c.sync()
-        c.stop.assert_called_once();c.start.assert_called_once();c.install_service.assert_called_once();c.validate_gateway.assert_called_once()
+        c.stop=MagicMock();c.start=MagicMock();c.install_service=MagicMock();c.liveness=MagicMock();c.sync()
+        c.stop.assert_called_once();c.start.assert_called_once();c.install_service.assert_called_once();c.liveness.assert_called_once()
 
     def test_declined_seed_does_not_stop_gateway(self):
         c=self.c;c.stop=MagicMock();c.sync=MagicMock()

@@ -81,7 +81,7 @@ class EdgeGatewayTests(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError,'no completion'):e.request(spec,'test')
     def test_edge_seed_prunes_before_validation(self):
         e=edge.Edge(self.cluster(fixtures.OLLAMA))
-        with patch.object(e,'install_missing'),patch.object(e,'configure_ollama'),patch.object(e,'wait'),patch.object(e,'ids',return_value=e.wanted()),patch.object(e,'validate',side_effect=RuntimeError('failed inference')),patch.object(e,'cleanup') as cleanup:
+        with patch.object(e,'install_missing'),patch.object(e,'configure_ollama'),patch.object(e,'wait'),patch.object(e,'ids',return_value=e.wanted()),patch.object(e.c,'liveness',side_effect=RuntimeError('failed inference')),patch.object(e,'cleanup') as cleanup:
             with self.assertRaisesRegex(RuntimeError,'failed inference'):e.sync(prune=True)
             cleanup.assert_called_once_with(validated=True)
 

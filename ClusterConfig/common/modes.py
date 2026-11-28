@@ -162,7 +162,8 @@ def provision_catalog(node, catalog):
         c.desired = catalog_models(c)
         c.c['resident_groups'] = []
     else:
-        c.desired = {alias: c.desired[alias] for alias in c.c['modes']['general']['models']}
+        c.desired = {alias: c.desired[alias] for mode in c.c['modes'].values()
+                     if mode.get('catalog') == 'standard' for alias in mode['models']}
     rendered, _ = c.render_worker()
     atomic(dest / (catalog + '.yaml'), yaml.safe_dump(rendered, sort_keys=False))
     interlock()
@@ -184,8 +185,14 @@ def provision_media(node, storage):
     require(run('git', '-C', runtime, 'rev-parse', 'HEAD').stdout.strip() == spec['comfyui']['revision'], 'ComfyUI revision mismatch')
     require(not run('git', '-C', runtime, 'status', '--porcelain', '--untracked-files=no').stdout.strip(), 'ComfyUI source has edits')
     env = base / 'venv'
-    require(not env.exists(), 'Media venv already exists; inspect it rather than overwriting it')
-    run('uv', 'venv', '--python', spec['python'], env)
+    marker = base / '.cluster-media-venv'
+    owner = node + ' ' + spec['comfyui']['revision']
+    if env.exists() or marker.exists():
+        require(marker.is_file() and marker.read_text() == owner, 'Existing media venv has a different owner')
+    else:
+        marker.write_text(owner)
+    if not (env / 'bin/python').is_file():
+        run('uv', 'venv', '--python', spec['python'], env)
     constraints = base / 'constraints.txt'
     constraints.write_text('\n'.join(k + '==' + v for k, v in spec['pytorch'].items()) + '\n')
     index = spec['indexes'][backend]
@@ -214,8 +221,10 @@ def provision_media(node, storage):
     unit += 'NoNewPrivileges=true\nPrivateTmp=true\nProtectSystem=strict\nReadWritePaths=' + unit_quote(base) + ' ' + unit_quote(ROOT) + '\n'
     unit += 'IPAddressDeny=any\nIPAddressAllow=localhost\nRestart=no\nTimeoutStopSec=120\n'
     path = Path('/etc/systemd/system') / MEDIA
-    require(not path.exists(), 'Existing media service; review before replacement')
-    install_text(path, unit)
+    if path.exists():
+        require(path.read_text() == unit, 'Existing media service differs from the configured unit')
+    else:
+        install_text(path, unit)
     interlock()
     write(ROOT / 'config/media-install.json', {'node': node, 'base': str(base), 'runtime': str(runtime), 'manifest': digest(REPO / 'config/profiles/media.yaml'), 'unit': digest(path)})
     print('Media staged, not enabled or started. Run verify-media, then download-media explicitly.')
@@ -256,7 +265,8 @@ def validate_catalog(node, catalog, quiesced):
     if catalog == 'abliterated':
         c.desired = catalog_models(c)
     else:
-        c.desired = {alias: c.desired[alias] for alias in c.c['modes']['general']['models']}
+        c.desired = {alias: c.desired[alias] for mode in c.c['modes'].values()
+                     if mode.get('catalog') == 'standard' for alias in mode['models']}
     original = c.native.read_bytes()
     outputs = {}
     try:
@@ -285,6 +295,102 @@ def validate_catalog(node, catalog, quiesced):
         run('sudo', 'systemctl', 'stop', LLM)
         atomic(c.native, original)
     print('Compatibility passed; services left off. Review samples separately before enabling overlay.')
+
+
+def setup_worker(c):
+    """Prepare configured modes under the caller's management lock."""
+    node = c.c['node']
+    selections = c.c['modes']
+    catalogs = dict.fromkeys(s['catalog'] for s in selections.values() if s['runtime'] == 'llm')
+    bundles = dict.fromkeys(b for s in selections.values() if s['runtime'] == 'comfyui' for b in s['bundles'])
+    print(f"{node}: prepare catalogs {list(catalogs)} and media bundles {list(bundles)}", flush=True)
+    if c.a.dry_run:
+        return
+    fresh = not (c.cfg / 'seed-complete.json').is_file()
+    if not (c.cfg / 'worker.key').exists():
+        # The gateway owns the shared key, even before LiteLLM is installed.
+        from manage import atomic
+        name = gateway(profiles())
+        ssh, prefix = ssh_command(name)
+        init = shlex.join(['bash', 'common/setup.sh', name, '--init-keys'])
+        result = subprocess.run([*ssh, prefix + init + ' >&2 && cat ~/inference/config/worker.key'],
+                                stdout=subprocess.PIPE, check=True, text=True)
+        key = result.stdout.strip()
+        require(re.fullmatch(r'sk-[A-Za-z0-9_-]{32,}', key), 'Invalid gateway worker key')
+        c.prepare()
+        atomic(c.cfg / 'worker.key', key + '\n')
+    if fresh:
+        c.reconcile()
+    require(c.native.is_file() and c.service_path().is_file(), 'Managed baseline installation is incomplete')
+    c.service_owned()
+    llm, media = active(LLM), active(MEDIA)
+    require(not (llm and media), 'Conflicting accelerator services')
+    idle(llm, media, c.endpoint, c.key('worker'))
+    previous = LLM if llm else MEDIA if media else None
+    if previous:
+        run('sudo', 'systemctl', 'stop', previous)
+    try:
+        gpu_free()
+        for catalog in catalogs:
+            provision_catalog(node, catalog)
+        if bundles:
+            install = c.cfg / 'media-install.json'
+            if not install.is_file():
+                provision_media(node, c.c['media_storage'])
+            else:
+                receipt = read(install)
+                require(receipt['node'] == node and private_path(receipt['base']) == private_path(c.c['media_storage'])
+                        and receipt['unit'] == digest(Path('/etc/systemd/system') / MEDIA),
+                        'Installed media path or service differs from the node configuration')
+            verify_media(node)
+            for bundle in bundles:
+                download_media(bundle)
+            if media_backend(node) == 'xpu':
+                check_xpu_review(node, digest(REPO / 'config/profiles/media.yaml'))
+            run('sudo', 'systemctl', 'start', MEDIA)
+            try:
+                media_ready(node)
+            finally:
+                run('sudo', 'systemctl', 'stop', MEDIA)
+        # Exercise the installed language service once, then release the probe's model.
+        run('sudo', 'systemctl', 'start', LLM)
+        try:
+            c.wait_ready()
+            c.liveness()
+        finally:
+            run('sudo', 'systemctl', 'stop', LLM)
+    finally:
+        if previous:
+            require(not active(LLM) and not active(MEDIA), 'Unexpected accelerator owner after setup')
+            gpu_free()
+            run('sudo', 'systemctl', 'start', previous)
+            if llm:
+                c.wait_ready()
+    print(f"{node}: prepared {', '.join(selections)}")
+
+
+def media_ready(node):
+    backend = media_backend(node)
+    for attempt in range(60):
+        require(active(MEDIA), 'Media service exited during startup')
+        try:
+            stats = http('http://127.0.0.1:8188/system_stats')
+        except (OSError, ValueError):
+            if attempt == 59:
+                raise RuntimeError('ComfyUI readiness timed out')
+            time.sleep(1)
+            continue
+        require(any(d.get('type') == backend for d in stats.get('devices', [])),
+                'ComfyUI did not select the configured accelerator')
+        return
+
+
+def check_xpu_review(node, signature):
+    review = read(ROOT / 'config/media-xpu-reviewed.json')
+    require(review.get('manifest') == signature and review.get('node') == node
+            and review.get('checkpoint_pass') is True and review.get('workflow_pass') is True
+            and review.get('quality_pass') is True and review.get('evidence'),
+            'XPU requires checkpoint and workflow quality evidence')
 
 
 def provision_router(node):
@@ -324,8 +430,7 @@ def switch(node, mode, catalog, quiesced, profile=None):
     staged = (ROOT / 'config/modes-enabled.json').is_file()
     standard = mode == 'general' and catalog == 'standard'
     if not staged and not standard:
-        prerequisite = 'provision-media' if mode == 'video' else 'provision-catalog'
-        raise RuntimeError(f'{node}: run {prerequisite} for the requested runtime/catalog first')
+        raise RuntimeError(f'{node}: run ./setup-{node}.sh on this worker to prepare its configured modes')
     c = Cluster(argparse.Namespace(node=node, backend=None, dry_run=False))
     require(c.role == 'worker', 'Mac remains the LLM router; switch individual workers with --remote')
     llm, media = active(LLM), active(MEDIA)
@@ -350,7 +455,7 @@ def switch(node, mode, catalog, quiesced, profile=None):
             require(set(prepared['models']) == set(c.desired),
                     'Installed model aliases differ from the base YAML; provision-catalog standard first')
         else:
-            require(config.is_file(), f'Provision the {catalog} catalog on {node} first')
+            require(config.is_file(), f'On {node}, run: bash common/setup.sh --modes provision-catalog --node {node} --catalog {catalog}')
             prepared = yaml.safe_load(config.read_bytes())
         if selected:
             aliases = selected['models']
@@ -360,13 +465,6 @@ def switch(node, mode, catalog, quiesced, profile=None):
                 from manage import model_groups
                 groups = [[a for a in group if a in aliases] for group in c.c.get('resident_groups', [])]
                 prepared['routing']['router']['settings']['groups'] = model_groups(aliases, [g for g in groups if len(g) > 1])
-        if catalog == 'abliterated':
-            compatibility = read(config.with_suffix('.compatibility.json'))
-            require(compatibility.get('config_sha256') == digest(config) and compatibility.get('compatibility_pass') is True and compatibility.get('node') == node and compatibility.get('runtime') == c.v,
-                    'Run validate-catalog on this node with current runtime first')
-            proof = read(ROOT / 'config/catalogs/abliterated-reviewed.json')
-            require(proof.get('config_sha256') == digest(config) and proof.get('compatibility_pass') is True and proof.get('quality_pass') is True,
-                    'Independent checkpoint compatibility and quality review required')
     if mode == 'video':
         backend = media_backend(node)
         proof = read(ROOT / 'config/media-verified.json')
@@ -380,11 +478,7 @@ def switch(node, mode, catalog, quiesced, profile=None):
             for name, item in weights.items():
                 require((view / name).stat().st_size == item['size'], 'Provision media bundle first')
         if backend == 'xpu':
-            review = read(ROOT / 'config/media-xpu-reviewed.json')
-            require(review.get('manifest') == proof['manifest'] and review.get('node') == node
-                    and review.get('checkpoint_pass') is True and review.get('workflow_pass') is True
-                    and review.get('quality_pass') is True and review.get('evidence'),
-                    'XPU requires recorded checkpoint/workflow compatibility and quality evidence, not just a tensor smoke test')
+            check_xpu_review(node, proof['manifest'])
     if standard and llm and prepared == yaml.safe_load(c.native.read_bytes()):
         found = http(c.endpoint + '/v1/models', c.key('worker'))
         if set(prepared['models']) == {x['id'] for x in found['data']}:
@@ -414,23 +508,13 @@ def switch(node, mode, catalog, quiesced, profile=None):
             elif selected:
                 atomic(ROOT / 'config/media.env', 'MEDIA_MODELS=' + unit_quote(view) + '\n')
             run('sudo', 'systemctl', 'start', target)  # Never setup --start (that seeds!).
-            for attempt in range(60):
-                try:
-                    require(active(target), 'Target service exited during startup')
-                    if mode == 'general':
-                        import yaml
-                        expected = set(prepared['models'])
-                        found = http(c.endpoint + '/v1/models', c.key('worker'))
-                        require(expected == {x['id'] for x in found['data']}, 'Prepared catalog differs from advertised models')
-                    else:
-                        found = http('http://127.0.0.1:8188/system_stats')
-                        backend = media_backend(node)
-                        require(any(d.get('type') == backend for d in found.get('devices', [])), 'ComfyUI did not select intended GPU backend')
-                    break
-                except (OSError, ValueError):
-                    if attempt == 59:
-                        raise RuntimeError('Target readiness timed out; inspect status/journal')
-                    time.sleep(1)
+            if mode == 'video':
+                media_ready(node)
+            else:
+                c.wait_ready()
+                found = http(c.endpoint + '/v1/models', c.key('worker'))
+                require(set(prepared['models']) == {x['id'] for x in found['data']},
+                        'Prepared catalog differs from advertised models')
         except BaseException:
             run('sudo', 'systemctl', 'stop', target)
             raise
@@ -466,6 +550,8 @@ def remote(args):
     if args.dry_run:
         print('SSH (not executed): ' + ssh[-1] + ' ' + cmd)
         return
+    if sys.stdin.isatty() and args.action not in ('status', 'inventory'):
+        ssh.insert(1, '-t')
     result = subprocess.run([*ssh, cmd])
     if result.returncode == 255:
         raise RuntimeError(f'SSH to {ssh[-1]} failed; check targets.{args.node} in config/cluster.local.json on this controller')

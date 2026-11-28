@@ -218,7 +218,7 @@ class Edge:
         missing = self.wanted() - self.ids()
         if missing:
             fail(f'Models not advertised after pull: {sorted(missing)}. CLI and server may use different stores.')
-        self.validate(all_models=True)
+        self.c.liveness()
         if prune and not self.spec.get('prune_native_models'):
             self.cleanup(validated=True)
         else:

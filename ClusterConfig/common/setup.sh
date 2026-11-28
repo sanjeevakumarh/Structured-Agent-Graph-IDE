@@ -7,7 +7,7 @@ export PATH="/opt/homebrew/bin:/usr/local/bin:$HOME/.local/bin:$PATH"
 HERE="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 [[ $(id -u) != 0 ]] || { echo 'Run as your normal login user, not root.' >&2; exit 1; }
 entry="$HERE/manage.py"
-uv_options=()
+offline=
 case "${1:-}" in
   --inventory)
     entry="$HERE/modes.py"
@@ -19,7 +19,7 @@ case "${1:-}" in
     shift
     case "${1:-}" in
       provision-*|download-media) ;;
-      *) uv_options=(--offline) ;;
+      *) offline=--offline ;;
     esac
     ;;
 esac
@@ -29,11 +29,7 @@ for interpreter in python3 python; do
   fi
 done
 if command -v uv >/dev/null; then
-  if [[ ${#uv_options[@]} -gt 0 ]]; then
-  exec uv run "${uv_options[@]}" --no-project --python 3.12 --with pyyaml==6.0.3 python "$entry" "$@"
-else
-  exec uv run --no-project --python 3.12 --with pyyaml==6.0.3 python "$entry" "$@"
-fi
+  exec uv run ${offline:+"$offline"} --no-project --python 3.12 --with pyyaml==6.0.3 python "$entry" "$@"
 fi
 echo 'Install Python with PyYAML or uv on this machine (Mac: brew install uv).' >&2
 exit 1

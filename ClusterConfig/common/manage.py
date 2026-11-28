@@ -338,7 +338,8 @@ def check_gguf(path):
 class Cluster:
     def __init__(self, args):
         self.a = args
-        self.c = yaml.safe_load((REPO / 'config' / f'{args.node}.yaml').read_text())
+        from inventory import load_profile
+        self.c = load_profile(REPO / 'config' / f'{args.node}.yaml')
         self.v = yaml.safe_load((REPO / 'config/versions.yaml').read_text())
         self.root = Path.home() / 'inference'
         self.role = self.c['role']
@@ -462,11 +463,8 @@ class Cluster:
             fail('This worker profile requires x86_64.')
         # Guard against running a hardware profile on the wrong workstation.
         if self.role == 'worker':
-            vendor = self.c['hardware']['vendor']
-            cards = list(Path('/sys/class/drm').glob('card*/device/vendor'))
-            pci = self.c['hardware'].get('pci_device')
-            if not any(x.read_text().strip() == vendor and (not pci or (x.parent / 'device').read_text().strip() == pci) for x in cards if x.is_file()):
-                fail(f'Expected GPU vendor {vendor} not visible; install/verify vendor driver first.')
+            from inventory import check_gpu
+            check_gpu(self.c['hardware'])
 
     def check_layout(self):
         for p in (self.root, self.cfg, self.cache, self.models, self.bin, self.root / 'benchmarks', self.root / 'logs'):

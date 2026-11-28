@@ -7,10 +7,38 @@ import yaml
 CONFIG = Path(__file__).resolve().parents[1] / 'config'
 
 
+def load_profile(path):
+    data = yaml.safe_load(path.read_text(encoding='utf-8'))
+    if isinstance(data, dict) and 'profile' in data.get('hardware', {}):
+        hardware = data['hardware'].copy()
+        key = hardware.pop('profile')
+        mapping = yaml.safe_load((path.parent / 'hardware-mapping.yaml').read_text(encoding='utf-8'))
+        if key not in mapping:
+            raise ValueError(f'{path.name}: unknown hardware profile {key!r}')
+        data['hardware'] = {**mapping[key], **hardware}
+    return data
+
+
+def check_gpu(hardware, drm=Path('/sys/class/drm')):
+    vendor, device = hardware['vendor'], hardware.get('pci_device')
+    visible = []
+    for card in sorted(drm.glob('card[0-9]*')):
+        if not re.fullmatch(r'card\d+', card.name):
+            continue
+        try:
+            detected = tuple((card / 'device' / key).read_text().strip() for key in ('vendor', 'device'))
+        except FileNotFoundError:
+            continue
+        if detected[0] == vendor and (not device or detected[1] == device):
+            return
+        visible.append(':'.join(detected))
+    raise RuntimeError(f"Expected DRM GPU {vendor}:{device or 'any'}, visible: {', '.join(visible) or 'none'}")
+
+
 def profiles(directory=CONFIG):
     result = {}
     for path in sorted(directory.glob('*.yaml')):
-        data = yaml.safe_load(path.read_text())
+        data = load_profile(path)
         if not isinstance(data, dict) or 'node' not in data:
             continue
         name = data['node']

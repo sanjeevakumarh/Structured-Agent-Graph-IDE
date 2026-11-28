@@ -222,7 +222,6 @@ def provision_media(node, storage):
 
 
 def verify_media(node):
-    import yaml
     install = read(ROOT / 'config/media-install.json')
     require(install['node'] == node and install['manifest'] == digest(REPO / 'config/profiles/media.yaml'), 'Media installation is stale')
     require(not active(LLM) and not active(MEDIA), 'Stop idle services before accelerator validation')
@@ -236,7 +235,7 @@ def verify_media(node):
     with (ROOT / '.accelerator.lock').open('a') as owner:
         fcntl.flock(owner, fcntl.LOCK_EX | fcntl.LOCK_NB)
         name = run(python, '-c', code).stdout.strip()
-    profile = yaml.safe_load((REPO / 'config' / (node + '.yaml')).read_text())
+    profile = profiles()[node]
     require(re.search(profile['hardware']['device_regex'], name, re.I), 'Unexpected accelerator: ' + name)
     print(name)
     run(python, Path(install['runtime']) / 'main.py', '--help')
@@ -413,13 +412,18 @@ def switch(node, mode, catalog, quiesced, profile=None):
     print(json.dumps({'node': node, 'mode': profile or mode, 'catalog': catalog}))
 
 
-def remote(args):
+def ssh_command(node):
     local = read(REPO / 'config/cluster.local.json')
-    target = local['targets'][args.node]
+    target = local['targets'][node]
     require(re.fullmatch(r'(?:[A-Za-z0-9_][A-Za-z0-9_.-]*@)?[A-Za-z0-9][A-Za-z0-9_.-]*', target), 'Invalid SSH target')
     repo = local['repo']
     require(repo.startswith(('/', '~/')) and not re.search(r'[\x00-\x1f]', repo), 'Invalid remote repo path')
     quoted = '"$HOME"/' + shlex.quote(repo[2:]) if repo.startswith('~/') else shlex.quote(repo)
+    return ['ssh', '-o', 'BatchMode=yes', '-o', 'StrictHostKeyChecking=yes', '-o', 'ConnectTimeout=8', target], 'cd ' + quoted + ' && '
+
+
+def remote(args):
+    ssh, prefix = ssh_command(args.node)
     command = ['bash', 'common/setup.sh', '--modes', args.action, '--node', args.node, '--catalog', args.catalog]
     if getattr(args, 'profile', None):
         command += ['--profile', args.profile]
@@ -432,17 +436,57 @@ def remote(args):
     if args.storage:
         command += ['--storage', args.storage]
     command += ['--bundle', args.bundle]
-    cmd = 'cd ' + quoted + ' && ' + shlex.join(command)
+    cmd = prefix + shlex.join(command)
     if args.dry_run:
-        print('SSH (not executed): ' + target + ' ' + cmd)
+        print('SSH (not executed): ' + ssh[-1] + ' ' + cmd)
         return
-    result = subprocess.run(['ssh', '-o', 'BatchMode=yes', '-o', 'StrictHostKeyChecking=yes', '-o', 'ConnectTimeout=8', target, cmd])
+    result = subprocess.run([*ssh, cmd])
     require(result.returncode == 0, 'Remote action failed; inspect node status before retrying')
+
+
+def cluster(args, nodes):
+    import yaml
+    name = gateway(nodes)
+    if not args.dry_run and sys.platform != 'darwin':
+        ssh, prefix = ssh_command(name)
+        result = subprocess.run([*ssh, prefix + 'cat ' + shlex.quote('config/' + name + '.yaml')],
+                                check=True, stdout=subprocess.PIPE)
+        config = yaml.safe_load(result.stdout)
+        require(config['node'] == name and config['role'] == 'gateway', 'Unexpected gateway inventory')
+        nodes[name] = config
+    active_nodes = dict(members(nodes))
+    if args.node:
+        require(args.node in active_nodes, args.node + ' is outside the enabled inventory')
+        active_nodes = {args.node: active_nodes[args.node]}
+    if not active_nodes:
+        print('No enabled nodes.')
+    failures = []
+    for node, role in active_nodes.items():
+        if args.profile and role == 'gateway':
+            print(node + ': LiteLLM router')
+            continue
+        action = 'general' if args.profile else 'status'
+        if args.dry_run:
+            if role == 'worker' and args.profile:
+                selection = nodes[node]['modes'][args.profile]
+                print(f"{node}: {args.profile} | {selection['runtime']} | {', '.join(selection['models'])}")
+            else:
+                print(f"{node}: {args.profile or action} | {role}")
+            continue
+        print(f'{node}: {args.profile or action}', flush=True)
+        try:
+            remote(argparse.Namespace(**{**vars(args), 'node': node, 'action': action,
+                                         'quiesced': bool(args.profile)}))
+        except (RuntimeError, OSError, KeyError) as error:
+            if args.profile:
+                raise RuntimeError(f'{node}: {error}') from error
+            failures.append(f'{node}: {error}')
+    require(not failures, '\n'.join(failures))
 
 
 def main():
     p = argparse.ArgumentParser(description=__doc__)
-    p.add_argument('action', choices=['inventory', 'status', 'general', 'video', 'off', 'provision-catalog', 'validate-catalog', 'provision-router', 'router-start', 'provision-media', 'verify-media', 'download-media'])
+    p.add_argument('action', choices=['cluster', 'inventory', 'status', 'general', 'video', 'off', 'provision-catalog', 'validate-catalog', 'provision-router', 'router-start', 'provision-media', 'verify-media', 'download-media'])
     nodes = profiles()
     p.add_argument('--node', choices=nodes)
     p.add_argument('--roles', action='store_true', help='Include roles in inventory output')
@@ -454,6 +498,8 @@ def main():
     p.add_argument('--bundle', choices=sorted({bundle for item in manifest()['models'] for bundle in item['bundles']}), default='starter')
     p.add_argument('--dry-run', action='store_true')
     a = p.parse_args()
+    if a.action == 'cluster':
+        return cluster(a, nodes)
     if a.action == 'inventory':
         a.node = a.node or gateway(nodes)
         require(a.node == gateway(nodes), 'Inventory belongs to the gateway')

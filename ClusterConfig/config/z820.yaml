@@ -3,9 +3,7 @@ node: z820
 role: worker
 media_backend: cuda
 hardware:
-  vendor: nvidia
-  pci_device: a4500
-  device_regex: nvidia
+  profile: nvidia
   backends: [cuda, cuda-native]
   telemetry: nvidia_smi
   cuda_arch: 86

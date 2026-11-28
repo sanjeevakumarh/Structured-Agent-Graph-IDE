@@ -16,6 +16,49 @@ import modes as m
 
 
 class ModesTests(unittest.TestCase):
+    def test_gpu_profiles_match_sysfs(self):
+        from inventory import check_gpu
+        with tempfile.TemporaryDirectory() as tmp:
+            drm = Path(tmp)
+            card = drm / 'card1/device'
+            card.mkdir(parents=True)
+            for node, vendor, device in ((fixtures.AMD, '0x1002', '0x1586'),
+                                         (fixtures.XPU, '0x8086', '0xe223'),
+                                         (fixtures.CUDA, '0x10de', '0x2232')):
+                with self.subTest(node=node):
+                    (card / 'vendor').write_text(vendor)
+                    (card / 'device').write_text(device)
+                    check_gpu(fixtures.NODES[node]['hardware'], drm)
+                    (card / 'device').write_text('0xffff')
+                    with self.assertRaisesRegex(RuntimeError, vendor + ':0xffff'):
+                        check_gpu(fixtures.NODES[node]['hardware'], drm)
+
+    def test_cluster_previews_need_no_ssh_settings(self):
+        for mode in fixtures.NODES[fixtures.CUDA]['modes']:
+            args = argparse.Namespace(profile=mode, node=fixtures.CUDA, dry_run=True)
+            with patch.object(m, 'ssh_command', side_effect=AssertionError('SSH')), contextlib.redirect_stdout(io.StringIO()) as output:
+                m.cluster(args, fixtures.NODES)
+                self.assertIn(mode, output.getvalue())
+                self.assertIn(fixtures.CUDA, output.getvalue())
+
+    def test_live_status_uses_gateway_members_and_continues_after_failure(self):
+        import yaml
+        nodes = fixtures.NODES.copy()
+        config = dict(nodes[fixtures.GATEWAY], nodes=[fixtures.XPU, fixtures.CUDA])
+        args = argparse.Namespace(profile=None, node=None, dry_run=False)
+        with patch.object(sys, 'platform', 'win32'), patch.object(m, 'ssh_command', return_value=(['ssh', 'gateway'], '')), patch.object(subprocess, 'run', return_value=types.SimpleNamespace(stdout=yaml.safe_dump(config))), patch.object(m, 'remote', side_effect=[RuntimeError('offline'), None]) as remote:
+            with self.assertRaisesRegex(RuntimeError, 'offline'):
+                m.cluster(args, nodes)
+            self.assertEqual([call.args[0].node for call in remote.call_args_list], config['nodes'])
+
+    def test_live_switch_stops_at_first_failure(self):
+        args = argparse.Namespace(profile='video', node=None, dry_run=False)
+        with patch.object(sys, 'platform', 'darwin'), patch.object(m, 'remote', side_effect=RuntimeError('busy')) as remote:
+            with self.assertRaisesRegex(RuntimeError, 'busy'):
+                m.cluster(args, fixtures.NODES)
+            remote.assert_called_once()
+            self.assertEqual(remote.call_args.args[0].profile, 'video')
+
     def test_idle_empty(self):
         with patch.object(m, 'http', side_effect=[{'running': []}, {'queue_running': [], 'queue_pending': []}]):
             m.idle(True, True, 'http://worker', 'key')

@@ -75,7 +75,16 @@ The runtime check verifies the accelerator. Clip quality and memory fit need a w
 
 ## 4. Switch modes
 
-From the Mac or Windows Git Bash, preview once, then run the command for your workload. Pause submissions and close media tunnels before switching. Mode changes use provisioned files and stop on a busy worker.
+From Windows PowerShell, preview a switch or check a single member:
+
+```powershell
+.\cluster-mode.ps1 video -Node z820 -DryRun
+.\cluster-mode.ps1 status -Node z820
+```
+
+Omit `-DryRun` to apply the selected mode. Omit `-Node` to use every enabled member. Both launchers use Python with PyYAML or the cached uv environment.
+
+From the Mac or Git Bash, use the same mode names. Pause submissions and close media tunnels before switching. Mode changes use provisioned files and stop on a busy worker.
 
 ```bash
 ./cluster-mode.sh video --dry-run

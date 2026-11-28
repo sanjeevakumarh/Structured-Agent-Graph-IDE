@@ -3,9 +3,7 @@ node: p520
 role: worker
 media_backend: xpu
 hardware:
-  vendor: intel
-  pci_device: arc
-  device_regex: intel
+  profile: intel
   backends: [vulkan, sycl]
   telemetry: intel_xpu
   intel_device: 0

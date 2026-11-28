@@ -8,6 +8,7 @@ import os
 from pathlib import Path
 import re
 import shlex
+import shutil
 import subprocess
 import sys
 import time
@@ -80,12 +81,28 @@ def idle(llm, media, endpoint, key):
         require(not result['queue_running'] and not result['queue_pending'], 'Media has running or queued jobs')
 
 
+def sudo_probe(*args):
+    options = [] if sys.stdin.isatty() else ['-n']
+    return run('sudo', *options, *args, check=False)
+
+
+def prepare_gpu_probe():
+    if not shutil.which('fuser'):
+        require(shutil.which('apt-get'), 'Install fuser (psmisc) on this worker, then rerun setup')
+        print('Installing psmisc for GPU ownership checks', flush=True)
+        subprocess.run(['sudo', 'apt-get', 'install', '-y', '--no-install-recommends', 'psmisc'], check=True)
+    result = sudo_probe('fuser', '-V')
+    require(result.returncode == 0, 'Cannot run fuser as root: ' + result.stderr.strip())
+
+
 def gpu_free():
     devices = sorted(set(glob.glob('/dev/nvidia[0-9]*') + glob.glob('/dev/dri/renderD*')))
     require(devices, 'No GPU device files; cannot establish exclusive ownership')
-    result = run('sudo', '-n', 'fuser', *devices, check=False)
+    result = sudo_probe('fuser', *devices)
+    if result.returncode == 0 and result.stdout.strip():
+        raise RuntimeError(f"GPU device in use ({', '.join(devices)}); owner PID(s): {result.stdout.strip()}")
     require(result.returncode == 1 and not result.stdout.strip() and not result.stderr.strip(),
-            'GPU device is in use or ownership probe failed; inspect fuser as root')
+            f"GPU ownership check failed (exit {result.returncode}): {result.stderr.strip() or 'unexpected fuser output'}")
 
 
 def private_path(value):
@@ -306,6 +323,7 @@ def setup_worker(c):
     print(f"{node}: prepare catalogs {list(catalogs)} and media bundles {list(bundles)}", flush=True)
     if c.a.dry_run:
         return
+    prepare_gpu_probe()
     fresh = not (c.cfg / 'seed-complete.json').is_file()
     if not (c.cfg / 'worker.key').exists():
         # The gateway owns the shared key, even before LiteLLM is installed.
@@ -329,8 +347,8 @@ def setup_worker(c):
     previous = LLM if llm else MEDIA if media else None
     if previous:
         run('sudo', 'systemctl', 'stop', previous)
+    gpu_free()
     try:
-        gpu_free()
         for catalog in catalogs:
             provision_catalog(node, catalog)
         if bundles:
@@ -366,6 +384,12 @@ def setup_worker(c):
             run('sudo', 'systemctl', 'start', previous)
             if llm:
                 c.wait_ready()
+    if not previous and not (c.cfg / 'mode-state.json').exists():
+        # A baseline worker interrupted before its first switch can be enabled but stopped.
+        if run('systemctl', 'is-enabled', '--quiet', LLM, check=False).returncode == 0:
+            gpu_free()
+            run('sudo', 'systemctl', 'start', LLM)
+            c.wait_ready()
     print(f"{node}: prepared {', '.join(selections)}")
 
 

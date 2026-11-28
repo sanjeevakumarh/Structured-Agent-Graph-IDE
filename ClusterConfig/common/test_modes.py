@@ -118,7 +118,7 @@ class ModesTests(unittest.TestCase):
                 c.service_path.return_value = cfg / 'unit'
                 for path in (c.native, c.service_path(), cfg / 'seed-complete.json', cfg / 'worker.key'):
                     path.touch()
-                with patch.object(m, 'ROOT', cfg), patch.object(m, 'active', side_effect=[True, False, False, False]), patch.object(m, 'idle'), patch.object(m, 'gpu_free'), patch.object(m, 'run') as run, patch.object(m, 'provision_catalog') as provision, patch.object(m, 'validate_catalog') as validation, patch.object(m, 'provision_media') as media, patch.object(m, 'verify_media'), patch.object(m, 'media_ready') as ready, patch.object(m, 'download_media') as bundles:
+                with patch.object(m, 'ROOT', cfg), patch.object(m, 'prepare_gpu_probe'), patch.object(m, 'active', side_effect=[True, False, False, False]), patch.object(m, 'idle'), patch.object(m, 'gpu_free'), patch.object(m, 'run') as run, patch.object(m, 'provision_catalog') as provision, patch.object(m, 'validate_catalog') as validation, patch.object(m, 'provision_media') as media, patch.object(m, 'verify_media'), patch.object(m, 'media_ready') as ready, patch.object(m, 'download_media') as bundles:
                     m.setup_worker(c)
                     c.reconcile.assert_not_called()
                     self.assertEqual([call.args[1] for call in provision.call_args_list], ['standard', 'abliterated'])
@@ -166,6 +166,22 @@ class ModesTests(unittest.TestCase):
                 with patch.object(m, 'run', return_value=types.SimpleNamespace(returncode=code, stdout=out, stderr=err)):
                     with self.assertRaises(RuntimeError):
                         m.gpu_free()
+
+    def test_missing_fuser_installed_and_checked_before_setup(self):
+        with patch.object(m.shutil, 'which', side_effect=[None, '/usr/bin/apt-get']), patch.object(subprocess, 'run') as install, patch.object(m, 'sudo_probe', return_value=types.SimpleNamespace(returncode=0, stderr='')) as probe:
+            m.prepare_gpu_probe()
+            install.assert_called_once_with(['sudo', 'apt-get', 'install', '-y', '--no-install-recommends', 'psmisc'], check=True)
+            probe.assert_called_once_with('fuser', '-V')
+
+    def test_probe_failure_preserves_running_service(self):
+        c = Mock()
+        c.c = fixtures.NODES[fixtures.AMD]
+        c.a.dry_run = False
+        with patch.object(m, 'prepare_gpu_probe', side_effect=RuntimeError('permission denied')), patch.object(m, 'run') as run:
+            with self.assertRaisesRegex(RuntimeError, 'permission denied'):
+                m.setup_worker(c)
+            run.assert_not_called()
+            c.reconcile.assert_not_called()
 
     def test_gpu_unused(self):
         with patch.object(m.glob, 'glob', return_value=['/dev/dri/renderD128']), patch.object(m, 'run', return_value=types.SimpleNamespace(returncode=1, stdout='', stderr='')):

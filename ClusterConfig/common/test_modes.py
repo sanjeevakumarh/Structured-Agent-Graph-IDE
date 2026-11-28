@@ -59,6 +59,55 @@ class ModesTests(unittest.TestCase):
             remote.assert_called_once()
             self.assertEqual(remote.call_args.args[0].profile, 'video')
 
+    def test_gateway_status_on_mac_is_local(self):
+        args = argparse.Namespace(profile=None, node=fixtures.GATEWAY, dry_run=False)
+        with patch.object(sys, 'platform', 'darwin'), patch.object(m, 'remote') as remote, patch.object(m, 'gateway_status') as local:
+            m.cluster(args, fixtures.NODES)
+            local.assert_called_once_with(fixtures.GATEWAY)
+            remote.assert_not_called()
+
+    def test_existing_standard_catalog(self):
+        import yaml
+        for selection, advertised, busy in ((['one', 'two'], ['one', 'two'], False),
+                                             (['one'], ['one', 'two'], True),
+                                             (['one', 'two'], ['one'], True),
+                                             (['one'], ['one', 'two'], False)):
+            with self.subTest(selection=selection, advertised=advertised, busy=busy), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                cfg = root / 'config'
+                cfg.mkdir()
+                native = cfg / 'llama-swap.yaml'
+                base = yaml.safe_dump({'models': {'one': {}, 'two': {}}})
+                native.write_text(base)
+                service = root / 'unit'
+                service.touch()
+                receipt = cfg / 'active.json'
+                receipt.touch()
+                c = types.SimpleNamespace(role='worker', native=native, active=receipt,
+                    desired={'one': {}, 'two': {}}, c={'modes': {'video': {'models': selection}}},
+                    endpoint='http://worker', key=lambda _: 'key', stop=Mock(),
+                    service_path=lambda: service, service_owned=Mock())
+                def atomic(path, content):
+                    path.write_bytes(content if isinstance(content, bytes) else content.encode())
+                fake = types.SimpleNamespace(Cluster=lambda _: c, atomic=atomic)
+                with patch.dict(sys.modules, {'manage': fake}), patch.object(m, 'ROOT', root), patch.object(m, 'active', side_effect=[True, False, False, False, True]), patch.object(m, 'gpu_free'), patch.object(m, 'run') as run, patch.object(m, 'idle', side_effect=RuntimeError('busy') if busy else None), patch.object(m, 'http', side_effect=[{'data': [{'id': a} for a in advertised if len(selection) == 2 or a in selection]}]):
+                    if busy:
+                        with self.assertRaisesRegex(RuntimeError, 'busy'):
+                            m.switch('test', 'general', 'standard', True, 'video')
+                        self.assertEqual(native.read_text(), base)
+                        c.stop.assert_not_called()
+                        run.assert_not_called()
+                        continue
+                    m.switch('test', 'general', 'standard', True, 'video')
+                    self.assertEqual(json.loads((cfg / 'mode-state.json').read_text())['mode'], 'video')
+                    if len(selection) == 2:
+                        c.stop.assert_not_called()
+                        run.assert_not_called()
+                    else:
+                        c.stop.assert_called_once()
+                        self.assertEqual((cfg / 'catalogs/standard.yaml').read_text(), base)
+                        self.assertEqual(list(yaml.safe_load(native.read_text())['models']), selection)
+
     def test_idle_empty(self):
         with patch.object(m, 'http', side_effect=[{'running': []}, {'queue_running': [], 'queue_pending': []}]):
             m.idle(True, True, 'http://worker', 'key')

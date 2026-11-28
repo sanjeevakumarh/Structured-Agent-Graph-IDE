@@ -44,7 +44,7 @@ nodes: [z820, macmini]
 
 ## 3. Provision the modes you want
 
-**Language workers.** On each selected Linux worker, set `NODE` to its YAML name and provision the standard catalog. This also applies to Z820 if you plan to switch it between language and video service.
+**Language workers.** An installed General Purpose worker can reuse its managed standard catalog. A matching live selection keeps serving. A narrower selection saves the base catalog and requires an idle worker. To stage or refresh the standard catalog explicitly on a worker, use its YAML name:
 
 ```bash
 NODE=gmini
@@ -102,7 +102,7 @@ From the Mac or Git Bash, use the same mode names. Pause submissions and close m
 | video | General catalog for prompts and captions | General Q5 | Wan 2.2 A14B text/image-to-video with four-step adapters |
 | video-abliterated | Heretic GPT-OSS and Qwen3.6 with vision | Heretic Q5 | Community R1 image-to-video plus upstream A14B text-to-video |
 
-In all four modes the Mac routes language requests. Listed edge nodes serve their existing native models: Nano's Qwen3.5 4B and Ventuno Q's Qwen3 4B. A switch checks their advertised models. Use `--node z820` to switch just Z820. Offline previews use the controller's local copy of the Mac inventory.
+In all four modes the Mac routes language requests. Listed edge nodes serve their existing native models: Nano's Qwen3.5 4B and Ventuno Q's Qwen3 4B. A switch checks their advertised models. Use `--node z820` to switch just Z820. Offline previews use the controller's local copy of the Mac inventory. On the gateway Mac, router status runs locally. For an SSH failure, check the affected member’s target in that Mac’s private `config/cluster.local.json` with `ssh -o BatchMode=yes TARGET true`. If the node is intentionally offline, remove it from the gateway YAML’s `nodes` list.
 
 For ComfyUI, open a tunnel from your client using the video worker's SSH target:
 

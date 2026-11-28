@@ -321,7 +321,11 @@ def download_media(bundle):
 def switch(node, mode, catalog, quiesced, profile=None):
     from manage import Cluster, atomic
     require(quiesced, 'Stop all submitting clients/tunnels first, then pass --quiesced; no force/busy override exists')
-    require((ROOT / 'config/modes-enabled.json').is_file(), 'Run provision-catalog standard first')
+    staged = (ROOT / 'config/modes-enabled.json').is_file()
+    standard = mode == 'general' and catalog == 'standard'
+    if not staged and not standard:
+        prerequisite = 'provision-media' if mode == 'video' else 'provision-catalog'
+        raise RuntimeError(f'{node}: run {prerequisite} for the requested runtime/catalog first')
     c = Cluster(argparse.Namespace(node=node, backend=None, dry_run=False))
     require(c.role == 'worker', 'Mac remains the LLM router; switch individual workers with --remote')
     llm, media = active(LLM), active(MEDIA)
@@ -335,9 +339,19 @@ def switch(node, mode, catalog, quiesced, profile=None):
     config = ROOT / 'config/catalogs' / (catalog + '.yaml')
     selected = c.c['modes'][profile] if profile else None
     if mode == 'general':
-        require(config.is_file(), 'Provision requested catalog first')
         import yaml
-        prepared = yaml.safe_load(config.read_text())
+        adopt = standard and not config.is_file()
+        if adopt:
+            c.service_owned()
+            require(c.service_path().is_file() and c.native.is_file() and c.active.is_file(),
+                    'Install the managed General Purpose worker first')
+            native = c.native.read_bytes()
+            prepared = yaml.safe_load(native)
+            require(set(prepared['models']) == set(c.desired),
+                    'Installed model aliases differ from the base YAML; provision-catalog standard first')
+        else:
+            require(config.is_file(), f'Provision the {catalog} catalog on {node} first')
+            prepared = yaml.safe_load(config.read_bytes())
         if selected:
             aliases = selected['models']
             require(aliases and set(aliases) <= prepared['models'].keys(), 'Provision missing models in selected catalog')
@@ -371,7 +385,19 @@ def switch(node, mode, catalog, quiesced, profile=None):
                     and review.get('checkpoint_pass') is True and review.get('workflow_pass') is True
                     and review.get('quality_pass') is True and review.get('evidence'),
                     'XPU requires recorded checkpoint/workflow compatibility and quality evidence, not just a tensor smoke test')
+    if standard and llm and prepared == yaml.safe_load(c.native.read_bytes()):
+        found = http(c.endpoint + '/v1/models', c.key('worker'))
+        if set(prepared['models']) == {x['id'] for x in found['data']}:
+            write(ROOT / 'config/mode-state.json', {'mode': profile or mode, 'catalog': catalog, 'node': node})
+            print(f'{node}: requested standard catalog already serving')
+            return
     idle(llm, media, c.endpoint, c.key('worker'))
+    if standard and not staged:
+        enabled()
+    if standard and adopt:
+        # Preserve the complete installed base before applying a narrower selection.
+        config.parent.mkdir(parents=True, exist_ok=True)
+        atomic(config, native)
     if llm:
         c.stop()
     if media:
@@ -441,7 +467,15 @@ def remote(args):
         print('SSH (not executed): ' + ssh[-1] + ' ' + cmd)
         return
     result = subprocess.run([*ssh, cmd])
-    require(result.returncode == 0, 'Remote action failed; inspect node status before retrying')
+    if result.returncode == 255:
+        raise RuntimeError(f'SSH to {ssh[-1]} failed; check targets.{args.node} in config/cluster.local.json on this controller')
+    require(result.returncode == 0, 'Remote action failed; see the error above')
+
+
+def gateway_status(node):
+    from manage import Cluster
+    c = Cluster(argparse.Namespace(node=node, backend=None, dry_run=False))
+    print(json.dumps({'router_active': c.service_active(), 'routes': sorted(c.c['routes'])}))
 
 
 def cluster(args, nodes):
@@ -475,6 +509,9 @@ def cluster(args, nodes):
             continue
         print(f'{node}: {args.profile or action}', flush=True)
         try:
+            if role == 'gateway' and sys.platform == 'darwin':
+                gateway_status(node)
+                continue
             remote(argparse.Namespace(**{**vars(args), 'node': node, 'action': action,
                                          'quiesced': bool(args.profile)}))
         except (RuntimeError, OSError, KeyError) as error:
@@ -541,9 +578,7 @@ def main():
         require(sys.platform.startswith('linux'), 'Local actions require the Linux worker; use --remote from Mac/Windows')
     if a.action == 'status':
         if role == 'gateway':
-            from manage import Cluster
-            c = Cluster(argparse.Namespace(node=a.node, backend=None, dry_run=False))
-            print(json.dumps({'router_active': c.service_active(), 'routes': sorted(c.c['routes'])}))
+            gateway_status(a.node)
             return
         state = ROOT / 'config/mode-state.json'
         print(json.dumps({'recorded': read(state) if state.exists() else None, 'llm_active': active(LLM), 'media_active': active(MEDIA)}))

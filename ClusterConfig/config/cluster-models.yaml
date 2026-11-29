@@ -157,6 +157,7 @@ abliterated:
       - '2048'
       test_request:
         reasoning_effort: low
+      target_context: 65536
     qwen3.6-35b-heretic-q4_k_m:
       source:
         repo: llmfan46/Qwen3.6-35B-A3B-uncensored-heretic-GGUF
@@ -165,8 +166,10 @@ abliterated:
         - Qwen3.6-35B-A3B-uncensored-heretic-Q4_K_M.gguf
         - Qwen3.6-35B-A3B-uncensored-heretic-mmproj-BF16.gguf
       context: 32768
+      target_context: 131072
       parallel: 2
       tool_test: true
+      test_request: {chat_template_kwargs: {enable_thinking: false}}
     qwen3-coder-next-abliterated-q4_k_m:
       source:
         repo: bartowski/huihui-ai_Qwen3-Coder-Next-abliterated-GGUF
@@ -174,8 +177,10 @@ abliterated:
         files:
         - huihui-ai_Qwen3-Coder-Next-abliterated-Q4_K_M.gguf
       context: 32768
+      target_context: 131072
       parallel: 2
       tool_test: true
+      test_request: {}
     qwen3.8-27b-heretic-i1-q5_k_m:
       source:
         repo: mradermacher/Qwen3.8-27B-heretic-ara-i1-GGUF
@@ -187,8 +192,10 @@ abliterated:
           revision: f69c978f262c983cb312395d18bbce340260e89f
           files: [Qwen3.8-27B-heretic-ara.mmproj-f16.gguf]
       context: 32768
+      target_context: 65536
       parallel: 1
       tool_test: true
+      test_request: {chat_template_kwargs: {enable_thinking: false}}
     qwen3.8-27b-heretic-i1-iq4_xs:
       source:
         repo: mradermacher/Qwen3.8-27B-heretic-ara-i1-GGUF
@@ -196,8 +203,10 @@ abliterated:
         files:
         - Qwen3.8-27B-heretic-ara.i1-IQ4_XS.gguf
       context: 8192
+      target_context: 32768
       parallel: 1
       tool_test: true
+      test_request: {chat_template_kwargs: {enable_thinking: false}}
 
 media_models:
 - sha256: be531024cd9018cb5b48c40cfbb6a6191645b1c792eb8bf4f8c1c6e10f924dc5
@@ -336,6 +345,7 @@ media_models:
   size: 1226977424
   bundles:
   - wan22-production
+  - wan22-community
 - repo: Comfy-Org/Wan-2.2
   revision: 5df3a4a3ed0628002308022198249dbbbd045d09
   file: split_files/loras/wan2.2_i2v_lightx2v_4steps_lora_v1_low_noise.safetensors
@@ -344,6 +354,7 @@ media_models:
   size: 1226977424
   bundles:
   - wan22-production
+  - wan22-community
 - repo: Comfy-Org/Wan-2.2
   revision: 5df3a4a3ed0628002308022198249dbbbd045d09
   file: split_files/loras/wan2.2_t2v_lightx2v_4steps_lora_v1.1_high_noise.safetensors

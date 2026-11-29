@@ -3,6 +3,7 @@ node: p520
 role: node
 runtime: llama-swap
 media_backend: xpu
+media_review_required: true
 media_storage: ~/PrivateVideo
 hardware:
   profile: intel

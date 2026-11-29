@@ -80,6 +80,16 @@ class ModesTests(unittest.TestCase):
                 m.cluster(args, nodes)
             self.assertEqual([call.args[0].node for call in remote.call_args_list], config['nodes'])
 
+    def test_missing_workflow_review_continues_then_reports_incomplete_switch(self):
+        args = argparse.Namespace(profile='video-abliterated', node=None, dry_run=False)
+        def perform(action):
+            if action.node == fixtures.XPU:
+                raise m.ReviewRequired('pending workflow review')
+        with patch.object(sys, 'platform', 'darwin'), patch.object(m, 'remote', side_effect=perform) as remote:
+            with self.assertRaisesRegex(RuntimeError, fixtures.XPU + ': pending workflow review'):
+                m.cluster(args, fixtures.NODES)
+            self.assertIn(fixtures.CUDA, [call.args[0].node for call in remote.call_args_list])
+
     def test_live_switch_stops_at_first_failure(self):
         args = argparse.Namespace(profile='video', node=None, dry_run=False)
         with patch.object(sys, 'platform', 'darwin'), patch.object(m, 'remote', side_effect=RuntimeError('busy')) as remote:
@@ -148,12 +158,12 @@ class ModesTests(unittest.TestCase):
                 for path in (c.active, c.native, c.service_path(), cfg / 'seed-complete.json', cfg / 'worker.key'):
                     path.touch()
                 groups = dict.fromkeys(['standard', 'abliterated', 'media-runtime'] + ['bundle/' + b for mode in c.c['modes'].values() for b in mode.get('bundles', [])], 'fingerprint')
-                with patch.object(m, 'components', return_value=groups), patch.object(m, 'write'), patch.object(m, 'ROOT', cfg), patch.object(m, 'prepare_gpu_probe'), patch.object(m, 'active', side_effect=[True, False, False, False]), patch.object(m, 'idle'), patch.object(m, 'gpu_free'), patch.object(m, 'run') as run, patch.object(m, 'provision_catalog') as provision, patch.object(m, 'validate_catalog') as validation, patch.object(m, 'media_uv', return_value='managed-uv') as resolve_uv, patch.object(m, 'provision_media') as media, patch.object(m, 'verify_media'), patch.object(m, 'media_ready') as ready, patch.object(m, 'download_media') as bundles:
+                with patch.object(m, 'check_media_review'), patch.object(m, 'components', return_value=groups), patch.object(m, 'write'), patch.object(m, 'ROOT', cfg), patch.object(m, 'prepare_gpu_probe'), patch.object(m, 'active', side_effect=[True, False, False, False]), patch.object(m, 'idle'), patch.object(m, 'gpu_free'), patch.object(m, 'run') as run, patch.object(m, 'provision_catalog') as provision, patch.object(m, 'validate_catalog') as validation, patch.object(m, 'media_uv', return_value='managed-uv') as resolve_uv, patch.object(m, 'provision_media') as media, patch.object(m, 'verify_media'), patch.object(m, 'media_ready') as ready, patch.object(m, 'download_media') as bundles:
                     m.setup_worker(c)
                     c.reconcile.assert_not_called()
                     self.assertEqual([call.args[1] for call in provision.call_args_list], ['standard', 'abliterated'])
                     validation.assert_not_called()
-                    c.liveness.assert_called_once_with()
+                    c.liveness.assert_called_once_with(quick_worker=True)
                     self.assertEqual(run.call_args.args, ('sudo', 'systemctl', 'start', m.LLM))
                     expected = {bundle for mode in c.c['modes'].values() for bundle in mode.get('bundles', [])}
                     self.assertEqual({call.args[0] for call in bundles.call_args_list}, expected)

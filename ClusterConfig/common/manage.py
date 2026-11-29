@@ -1089,7 +1089,22 @@ class Cluster:
                     fail('Ollama CLI missing; install vendor Ollama.')
                 run('ollama', 'pull', model, env=dict(os.environ, OLLAMA_HOST=base))
 
-    def liveness(self):
+    def setup_smoke_alias(self, models, key):
+        """Reuse a resident model, otherwise minimize the cold weight load."""
+        running = api(self.endpoint + '/running', key).get('running', [])
+        for state in ('ready', 'starting'):
+            for item in running:
+                if item.get('state') == state and item.get('model') in models:
+                    return item['model']
+
+        def weight_bytes(alias):
+            args = shlex.split(models[alias]['cmd'])
+            main = Path(args[args.index('--model') + 1])
+            folder = self.models / main.relative_to(self.models).parts[0]
+            return sum(row['size'] for row in json.loads((folder / 'weights.json').read_text()))
+        return min(models, key=weight_bytes)
+
+    def liveness(self, quick_worker=False):
         if self.role == 'gateway':
             local = [alias for alias, r in self.c['routes'].items() if r['node'] == self.a.node]
             if local:
@@ -1102,8 +1117,11 @@ class Cluster:
             alias, spec = next((a, m) for a, m in self.c['edge_models'].items() if m.get('enabled', True))
             model, key = spec['id'], None
         else:
-            alias = next(iter(yaml.safe_load(self.native.read_bytes())['models']))
-            model, key = alias, self.key('worker')
+            models = yaml.safe_load(self.native.read_bytes())['models']
+            key = self.key('worker')
+            alias = self.setup_smoke_alias(models, key) if quick_worker else next(iter(models))
+            model = alias
+            say(f'{alias}: checking liveness')
         result = api(self.endpoint.rstrip('/') + '/v1/chat/completions', key,
                      {'model': model, 'messages': [{'role': 'user', 'content': 'Say hello.'}],
                       'max_tokens': 64, 'stream': False}, 600)

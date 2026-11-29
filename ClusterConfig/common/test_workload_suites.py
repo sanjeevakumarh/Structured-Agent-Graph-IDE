@@ -72,6 +72,40 @@ class SuiteTests(unittest.TestCase):
                     self.assertEqual(seen, {p for p in selection['models'] if p.startswith('diffusion_models/')})
                     self.assertEqual(len(rows), 3 * len({r['family'] for r in rows}))
 
+    def test_xpu_receipt_requires_completed_trials_and_visual_approval(self):
+        import json
+        import modes
+        selection = {'bundles': ['sample']}
+        trial = {'family': 'i2v', 'preview': '/view?filename=sample.webp'}
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(sys.modules, {'video_suite': video_suite}), patch.object(
+                modes, 'write', side_effect=lambda path, data: path.write_text(json.dumps(data))), patch.object(
+                modes, 'ROOT', Path(tmp)), patch.object(
+                modes, 'bundle_hash', return_value='weights'), patch.object(video_suite, 'render_trials',
+                return_value=[trial]), patch('builtins.input', side_effect=['no', 'yes']):
+            (Path(tmp) / 'config').mkdir()
+            with self.assertRaises(RuntimeError):
+                modes.review_media_outputs('worker', 'manifest', selection)
+            with self.assertRaises(modes.ReviewRequired):
+                modes.check_media_review('worker', 'manifest', 'sample')
+            modes.review_media_outputs('worker', 'manifest', selection)
+            modes.check_media_review('worker', 'manifest', 'sample')
+            with self.assertRaises(modes.ReviewRequired):
+                modes.check_media_review('worker', 'other-manifest', 'sample')
+
+    def test_setup_smoke_prefers_resident_then_smallest_total_weights(self):
+        import json
+        with tempfile.TemporaryDirectory() as tmp:
+            c = Mock(models=Path(tmp), endpoint='http://worker')
+            models = {}
+            for alias, sizes in [('large', [5, 40]), ('small', [30])]:
+                folder = c.models / alias
+                folder.mkdir()
+                (folder / 'weights.json').write_text(json.dumps([{'size': n} for n in sizes]))
+                models[alias] = {'cmd': 'server --model "' + (folder / 'part.gguf').as_posix() + '"'}
+            for running, expected in [([], 'small'), ([{'state': 'ready', 'model': 'large'}], 'large')]:
+                with patch.dict(suites.Cluster.setup_smoke_alias.__globals__, api=Mock(return_value={'running': running})):
+                    self.assertEqual(suites.Cluster.setup_smoke_alias(c, models, 'key'), expected)
+
     def test_file_stamp_changes_on_missing_or_replaced_asset(self):
         with tempfile.TemporaryDirectory() as tmp:
             asset = Path(tmp) / 'weight'

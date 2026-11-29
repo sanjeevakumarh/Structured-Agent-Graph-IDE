@@ -396,13 +396,25 @@ def setup_worker(c):
     changed = {key for key, value in before.items() if not value or previous_state.get(key) != value}
     if not c.active.is_file():
         raise RuntimeError('Missing active.json for installed worker; inspect the baseline installation')
-    if not changed and (not bundles or (c.cfg / 'media.env').is_file()):
+    pending_reviews = {}
+    if bundles and c.c.get('media_review_required'):
+        signature = digest(REPO / 'config/profiles/media.yaml')
+        for selection in selections.values():
+            for bundle in selection.get('bundles', []):
+                try:
+                    check_media_review(node, signature, bundle)
+                except ReviewRequired:
+                    pending_reviews[bundle] = selection
+        if pending_reviews:
+            require(sys.stdin.isatty(), 'Run node setup in an interactive terminal to review the first renders')
+    if not pending_reviews and not changed and (not bundles or (c.cfg / 'media.env').is_file()):
         llm, media = active(LLM), active(MEDIA)
         require(not (llm and media), 'Conflicting accelerator services')
+        print(f'{node}: staged files current; checking active service', flush=True)
         if media:
             media_ready(node)
         elif llm:
-            c.liveness()
+            c.liveness(quick_worker=True)
         elif (c.cfg / 'mode-state.json').is_file() and read(c.cfg / 'mode-state.json').get('mode') == 'off':
             print(f'{node}: staged files verified; worker is switched off')
         else:
@@ -412,6 +424,10 @@ def setup_worker(c):
                 write(cache, dict(checkout, components=before))
             print(f"{node}: setup current at {checkout['commit']}; verified installed files")
             return
+    if not saved:
+        print(f'{node}: first setup verification for this installation', flush=True)
+    elif changed:
+        print(f"{node}: verifying changed components: {', '.join(sorted(changed))}", flush=True)
     if not fresh:
         prepare_gpu_probe()
     install = c.cfg / 'media-install.json'
@@ -443,16 +459,34 @@ def setup_worker(c):
             for bundle in bundles:
                 if 'bundle/' + bundle in changed or refresh:
                     download_media(bundle)
-            run('sudo', 'systemctl', 'start', MEDIA)
+            if not pending_reviews:
+                run('sudo', 'systemctl', 'start', MEDIA)
+                try:
+                    media_ready(node)
+                finally:
+                    run('sudo', 'systemctl', 'stop', MEDIA)
+        if pending_reviews:
+            from manage import atomic
+            env = c.cfg / 'media.env'
+            original = env.read_bytes()
             try:
-                media_ready(node)
+                for bundle, selection in pending_reviews.items():
+                    view = private_path(c.c['media_storage']) / 'bundles' / bundle
+                    require(read(view / '.verified.json') == bundle_hash(bundle), 'Unverified bundle: ' + bundle)
+                    atomic(env, 'MEDIA_MODELS=' + unit_quote(view) + '\n')
+                    run('sudo', 'systemctl', 'start', MEDIA)
+                    try:
+                        media_ready(node)
+                        review_media_outputs(node, signature, selection)
+                    finally:
+                        run('sudo', 'systemctl', 'stop', MEDIA)
             finally:
-                run('sudo', 'systemctl', 'stop', MEDIA)
+                atomic(env, original)
         # Exercise the installed language service once, then release the probe's model.
         run('sudo', 'systemctl', 'start', LLM)
         try:
             c.wait_ready()
-            c.liveness()
+            c.liveness(quick_worker=True)
         finally:
             run('sudo', 'systemctl', 'stop', LLM)
     finally:
@@ -491,15 +525,25 @@ def media_ready(node):
         return
 
 
-def check_xpu_review(node, signature, bundle):
-    path = ROOT / 'config/media-xpu-reviewed.json'
-    require(path.is_file(), 'XPU video activation requires a reviewed workflow receipt at ' + str(path))
+class ReviewRequired(RuntimeError):
+    """The worker has not approved the selected media bundle."""
+
+
+REVIEW_REQUIRED_EXIT = 78
+
+
+def check_media_review(node, signature, bundle):
+    path = ROOT / 'config/media-reviewed.json'
+    if not path.exists() and (ROOT / 'config/media-xpu-reviewed.json').exists():
+        path = ROOT / 'config/media-xpu-reviewed.json'
+    if not path.is_file():
+        raise ReviewRequired(f'{node}: {bundle} requires workflow review; run ./setup-{node}.sh')
     review = read(path)
-    require(review.get('manifest') == signature and review.get('node') == node
+    if not (review.get('manifest') == signature and review.get('node') == node
             and review.get('bundles', {}).get(bundle) == bundle_hash(bundle)
             and review.get('checkpoint_pass') is True and review.get('workflow_pass') is True
-            and review.get('quality_pass') is True and review.get('evidence'),
-            'XPU requires checkpoint and workflow quality evidence')
+            and review.get('quality_pass') is True and review.get('evidence')):
+        raise ReviewRequired(f'{node}: workflow review for {bundle} is stale; run ./setup-{node}.sh')
 
 
 def provision_router(node):
@@ -548,6 +592,32 @@ def bundle_hash(bundle):
     return hashlib.sha256(json.dumps(assets, sort_keys=True).encode()).hexdigest()
 
 
+def review_media_outputs(node, signature, selection):
+    from video_suite import render_trials
+    bundle = selection['bundles'][0]
+    trials = list(render_trials(selection, calibrating=False, review=True))
+    require(trials, 'No review outputs were generated')
+    print(f'Open each path below in your ComfyUI tunnel to {node}. Check motion and image quality.', flush=True)
+    for trial in trials:
+        print(trial['family'], trial['preview'], flush=True)
+    require(input('Do all previews pass your visual review? Type yes to approve: ').strip() == 'yes',
+            'Review declined; setup is incomplete.')
+    path = ROOT / 'config/media-reviewed.json'
+    previous = path if path.is_file() else ROOT / 'config/media-xpu-reviewed.json'
+    old = read(previous) if previous.is_file() else {}
+    bundles = {}
+    evidence = {}
+    if old.get('node') == node and old.get('manifest') == signature and old.get('evidence') and all(
+            old.get(key) is True for key in ('checkpoint_pass', 'workflow_pass', 'quality_pass')):
+        bundles.update(old.get('bundles', {}))
+        evidence.update({key: old['evidence'] for key in bundles} if not isinstance(old['evidence'], dict)
+                        else old['evidence'])
+    bundles[bundle] = bundle_hash(bundle)
+    evidence[bundle] = trials
+    write(path, dict(node=node, manifest=signature, bundles=bundles, evidence=evidence,
+                     checkpoint_pass=True, workflow_pass=True, quality_pass=True))
+
+
 def switch(node, mode, catalog, quiesced, profile=None):
     from manage import Cluster, atomic
     require(quiesced, 'Stop all submitting clients/tunnels first, then pass --quiesced; no force/busy override exists')
@@ -590,7 +660,6 @@ def switch(node, mode, catalog, quiesced, profile=None):
                 groups = [[a for a in group if a in aliases] for group in c.c.get('resident_groups', [])]
                 prepared['routing']['router']['settings']['groups'] = model_groups(aliases, [g for g in groups if len(g) > 1])
     if mode == 'video':
-        backend = media_backend(node)
         proof = read(ROOT / 'config/media-verified.json')
         require(proof['node'] == node and proof['manifest'] == digest(REPO / 'config/profiles/media.yaml') and proof['unit'] == digest(Path('/etc/systemd/system') / MEDIA), 'Media validation missing/stale')
         if selected:
@@ -603,9 +672,9 @@ def switch(node, mode, catalog, quiesced, profile=None):
                     'Selected media bundle changed; rerun node setup')
             for name, item in weights.items():
                 require((view / name).stat().st_size == item['size'], 'Provision media bundle first')
-        if backend == 'xpu':
-            require(selected, 'Select a reviewed XPU video profile')
-            check_xpu_review(node, proof['manifest'], selected['bundles'][0])
+        if c.c.get('media_review_required'):
+            require(selected, 'Select a configured video profile')
+            check_media_review(node, proof['manifest'], selected['bundles'][0])
     if mode == 'general' and llm and prepared == yaml.safe_load(c.native.read_bytes()):
         found = http(c.endpoint + '/v1/models', c.key('worker'))
         if set(prepared['models']) == {x['id'] for x in found['data']}:
@@ -645,8 +714,13 @@ def switch(node, mode, catalog, quiesced, profile=None):
         except BaseException:
             run('sudo', 'systemctl', 'stop', target)
             raise
-    write(ROOT / 'config/mode-state.json', {'mode': profile or mode, 'catalog': catalog, 'node': node})
-    print(json.dumps({'node': node, 'mode': profile or mode, 'catalog': catalog}))
+    state = {'node': node, 'mode': profile or mode}
+    if mode == 'video' and selected:
+        state['bundle'] = selected['bundles'][0]
+    else:
+        state['catalog'] = catalog
+    write(ROOT / 'config/mode-state.json', state)
+    print(json.dumps(state))
 
 
 def ssh_command(node):
@@ -683,6 +757,8 @@ def remote(args):
     if sys.stdin.isatty() and args.action not in ('status', 'inventory'):
         ssh.insert(1, '-t')
     result = subprocess.run([*ssh, cmd])
+    if result.returncode == REVIEW_REQUIRED_EXIT:
+        raise ReviewRequired('media activation pending workflow review')
     if result.returncode == 255:
         raise RuntimeError(f'SSH to {ssh[-1]} failed; check targets.{args.node} in config/cluster.local.json on this controller')
     require(result.returncode == 0, 'Remote action failed; see the error above')
@@ -745,6 +821,9 @@ def cluster(args, nodes):
                 continue
             remote(argparse.Namespace(**{**vars(args), 'node': node, 'action': action,
                                          'quiesced': bool(args.profile)}))
+        except ReviewRequired as error:
+            failures.append(f'{node}: {error}')
+            print(f'{node}: skipped ({error})', flush=True)
         except (RuntimeError, OSError, KeyError, subprocess.CalledProcessError) as error:
             if args.profile and not suite:
                 raise RuntimeError(f'{node}: {error}') from error
@@ -858,6 +937,9 @@ def main():
 if __name__ == '__main__':
     try:
         main()
+    except ReviewRequired as error:
+        print('ERROR: ' + str(error), file=sys.stderr)
+        sys.exit(REVIEW_REQUIRED_EXIT)
     except (RuntimeError, OSError, ValueError, KeyError, subprocess.CalledProcessError) as error:
         print('ERROR: ' + str(error), file=sys.stderr)
         sys.exit(1)

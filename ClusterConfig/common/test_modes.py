@@ -129,13 +129,14 @@ class ModesTests(unittest.TestCase):
                 def atomic(path, content):
                     path.write_bytes(content if isinstance(content, bytes) else content.encode())
                 fake = types.SimpleNamespace(Cluster=lambda _: c, atomic=atomic)
-                with patch.dict(sys.modules, {'manage': fake}), patch.object(m, 'ROOT', root), patch.object(m, 'active', side_effect=[True, False, False, False, True]), patch.object(m, 'gpu_free'), patch.object(m, 'run') as run, patch.object(m, 'idle', side_effect=RuntimeError('busy') if busy else None), patch.object(m, 'http', side_effect=[{'data': [{'id': a} for a in advertised if len(selection) == 2 or a in selection]}]):
+                with patch.dict(sys.modules, {'manage': fake}), patch.object(m, 'ROOT', root), patch.object(m, 'active', side_effect=[True, False, False, False, True]), patch.object(m, 'gpu_free'), patch.object(m, 'run') as run, patch.object(m, 'check_llm_requests', side_effect=RuntimeError('busy') if busy else None), patch.object(m, 'http', side_effect=[{'data': [{'id': a} for a in advertised if len(selection) == 2 or a in selection]}]):
                     if busy:
                         with self.assertRaisesRegex(RuntimeError, 'busy'):
                             m.switch('test', 'general', 'standard', True, 'video')
                         self.assertEqual(native.read_text(), base)
                         c.stop.assert_not_called()
-                        run.assert_not_called()
+                        self.assertEqual(run.call_count, 1)
+                        self.assertEqual(run.call_args.args[-1], 'true')
                         continue
                     m.switch('test', 'general', 'standard', True, 'video')
                     self.assertEqual(json.loads((cfg / 'mode-state.json').read_text())['mode'], 'video')
@@ -290,11 +291,27 @@ class ModesTests(unittest.TestCase):
             (root / 'config/modes-enabled.json').write_text('{}')
             c = types.SimpleNamespace(role='node', uses_llama_swap=True, endpoint='http://worker', key=lambda _: 'key', stop=Mock())
             fake = types.SimpleNamespace(Cluster=lambda _: c, atomic=Mock())
-            with patch.dict(sys.modules, {'manage': fake}), patch.object(m, 'ROOT', root), patch.object(m, 'active', side_effect=[True, False]), patch.object(m, 'idle', side_effect=RuntimeError('busy')), patch.object(m, 'run') as run:
+            with patch.dict(sys.modules, {'manage': fake}), patch.object(m, 'ROOT', root), patch.object(m, 'active', side_effect=[True, False]), patch.object(m, 'check_llm_requests', side_effect=RuntimeError('busy')), patch.object(m, 'run') as run:
                 with self.assertRaisesRegex(RuntimeError, 'busy'):
                     m.switch(fixtures.CUDA, 'off', 'standard', True)
                 c.stop.assert_not_called()
-                run.assert_not_called()
+                self.assertEqual(run.call_count, 1)
+                self.assertEqual(run.call_args.args[-1], 'true')
+
+    def test_switch_checks_requests_independently_of_loaded_models(self):
+        for snapshot, allowed in [({'operation': 'snapshot'}, True),
+                                  ({'operation': 'snapshot', 'requests': []}, True),
+                                  ({'operation': 'snapshot', 'requests': [{'id': 'pending'}]}, False),
+                                  ({'operation': 'snapshot', 'requests': None}, False),
+                                  ({'operation': 'remove'}, False)]:
+            event = json.dumps(dict(type='inflight', data=json.dumps(snapshot)))
+            stream = io.BytesIO(('event:message\ndata:' + event + '\n\n').encode())
+            with self.subTest(snapshot=snapshot), patch.object(m, 'open_worker_url', return_value=stream):
+                if allowed:
+                    m.check_llm_requests('http://worker', 'key')
+                else:
+                    with self.assertRaises(RuntimeError):
+                        m.check_llm_requests('http://worker', 'key')
 
     def test_switch_requires_quiesced_clients(self):
         with patch.dict(sys.modules, {'manage': types.SimpleNamespace(Cluster=Mock(), atomic=Mock())}):

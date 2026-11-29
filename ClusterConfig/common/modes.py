@@ -54,11 +54,38 @@ def write(path, value):
     atomic(path, json.dumps(value, indent=2) + '\n')
 
 
-def http(url, key=None):
+def open_worker_url(url, key=None):
     req = urllib.request.Request(url, headers={'Authorization': 'Bearer ' + key} if key else {})
     opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
-    with opener.open(req, timeout=8) as response:
+    return opener.open(req, timeout=8)
+
+
+def http(url, key=None):
+    with open_worker_url(url, key) as response:
         return json.load(response)
+
+
+def check_llm_requests(endpoint, key):
+    # v277 sends an initial request snapshot on its UI event stream. It includes
+    # requests waiting for a model, and omits the requests field when idle.
+    with open_worker_url(endpoint + '/api/events', key) as response:
+        for _ in range(100):
+            line = response.readline(1 << 20)
+            if not line or not line.endswith(b'\n'):
+                break
+            if not line.startswith(b'data:'):
+                continue
+            event = json.loads(line[5:])
+            if event.get('type') != 'inflight':
+                continue
+            update = json.loads(event['data'])
+            if update.get('operation') != 'snapshot':
+                continue
+            requests = update.get('requests', [])
+            require(isinstance(requests, list), 'Invalid llama-swap request snapshot')
+            require(not requests, f'LLM has {len(requests)} outstanding request(s); retry after they finish')
+            return
+    raise RuntimeError('Could not verify llama-swap request activity; worker left running')
 
 
 def active(unit):
@@ -681,7 +708,13 @@ def switch(node, mode, catalog, quiesced, profile=None):
             write(ROOT / 'config/mode-state.json', {'mode': profile or mode, 'catalog': catalog, 'node': node})
             print(f'{node}: requested standard catalog already serving')
             return
-    idle(llm, media, c.endpoint, c.key('worker'))
+    if llm:
+        # Collect sudo credentials before checking for work so the snapshot does
+        # not go stale while waiting for a password. Clients must be quiesced.
+        run('sudo', *([] if sys.stdin.isatty() else ['-n']), 'true')
+        check_llm_requests(c.endpoint, c.key('worker'))
+    if media:
+        idle(False, True, c.endpoint, c.key('worker'))
     if standard and not staged:
         enabled()
     if standard and adopt:

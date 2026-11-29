@@ -18,7 +18,7 @@ This sets up the workers, then the Mac, and distributes the shared key. To set u
 
 During first setup, workers configured for media review prompt you to inspect their sample clips through the worker’s ComfyUI tunnel.
 
-**3. Choose a mode.** Pause submissions and let active jobs finish before switching.
+**3. Choose a mode.** Pause new submissions before switching. The switch unloads idle LLMs immediately. If a worker has an outstanding request or a queued render, retry after it finishes.
 
 | | Windows | Mac |
 |---|---|---|

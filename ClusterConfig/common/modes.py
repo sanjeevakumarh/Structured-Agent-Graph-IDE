@@ -95,13 +95,11 @@ def active(unit):
 
 
 def idle(llm, media, endpoint, key):
-    # Conservative: a loaded LLM may be generating; wait for its native idle TTL.
-    # Never unload a potentially busy model to make this test pass.
     if llm:
-        result = http(endpoint + '/running', key)
-        require(isinstance(result, dict) and isinstance(result.get('running'), list),
-                'Unrecognized llama-swap /running response; refusing switch')
-        require(not result['running'], 'LLM loaded/busy: stop clients and wait for model TTL before switching')
+        # Collect sudo credentials before checking for work so the snapshot does
+        # not go stale while waiting for a password. Clients must be quiesced.
+        run('sudo', *([] if sys.stdin.isatty() else ['-n']), 'true')
+        check_llm_requests(endpoint, key)
     if media:
         result = http('http://127.0.0.1:8188/queue')
         require(isinstance(result, dict) and all(isinstance(result.get(k), list) for k in ('queue_running', 'queue_pending')),
@@ -708,13 +706,7 @@ def switch(node, mode, catalog, quiesced, profile=None):
             write(ROOT / 'config/mode-state.json', {'mode': profile or mode, 'catalog': catalog, 'node': node})
             print(f'{node}: requested standard catalog already serving')
             return
-    if llm:
-        # Collect sudo credentials before checking for work so the snapshot does
-        # not go stale while waiting for a password. Clients must be quiesced.
-        run('sudo', *([] if sys.stdin.isatty() else ['-n']), 'true')
-        check_llm_requests(c.endpoint, c.key('worker'))
-    if media:
-        idle(False, True, c.endpoint, c.key('worker'))
+    idle(llm, media, c.endpoint, c.key('worker'))
     if standard and not staged:
         enabled()
     if standard and adopt:

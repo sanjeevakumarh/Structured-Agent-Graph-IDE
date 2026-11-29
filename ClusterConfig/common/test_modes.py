@@ -159,8 +159,9 @@ class ModesTests(unittest.TestCase):
                 for path in (c.active, c.native, c.service_path(), cfg / 'seed-complete.json', cfg / 'worker.key'):
                     path.touch()
                 groups = dict.fromkeys(['standard', 'abliterated', 'media-runtime'] + ['bundle/' + b for mode in c.c['modes'].values() for b in mode.get('bundles', [])], 'fingerprint')
-                with patch.object(m, 'check_media_review'), patch.object(m, 'components', return_value=groups), patch.object(m, 'write'), patch.object(m, 'ROOT', cfg), patch.object(m, 'prepare_gpu_probe'), patch.object(m, 'active', side_effect=[True, False, False, False]), patch.object(m, 'idle'), patch.object(m, 'gpu_free'), patch.object(m, 'run') as run, patch.object(m, 'provision_catalog') as provision, patch.object(m, 'validate_catalog') as validation, patch.object(m, 'media_uv', return_value='managed-uv') as resolve_uv, patch.object(m, 'provision_media') as media, patch.object(m, 'verify_media'), patch.object(m, 'media_ready') as ready, patch.object(m, 'download_media') as bundles:
+                with patch.object(m, 'check_media_review'), patch.object(m, 'components', return_value=groups), patch.object(m, 'write'), patch.object(m, 'ROOT', cfg), patch.object(m, 'prepare_gpu_probe'), patch.object(m, 'active', side_effect=[True, False, False, False]), patch.object(m, 'check_llm_requests') as activity, patch.object(m, 'gpu_free'), patch.object(m, 'run') as run, patch.object(m, 'provision_catalog') as provision, patch.object(m, 'validate_catalog') as validation, patch.object(m, 'media_uv', return_value='managed-uv') as resolve_uv, patch.object(m, 'provision_media') as media, patch.object(m, 'verify_media'), patch.object(m, 'media_ready') as ready, patch.object(m, 'download_media') as bundles:
                     m.setup_worker(c)
+                    activity.assert_called_once_with(c.endpoint, c.key('worker'))
                     c.reconcile.assert_not_called()
                     self.assertEqual([call.args[1] for call in provision.call_args_list], ['standard', 'abliterated'])
                     validation.assert_not_called()
@@ -206,15 +207,6 @@ class ModesTests(unittest.TestCase):
             c.install_archive.assert_called_once_with(c.bin / ('uv-' + pin['version']), [c.asset.return_value], 'uv')
             run.assert_called_once_with(c.install_archive.return_value, '--version')
 
-    def test_idle_empty(self):
-        with patch.object(m, 'http', side_effect=[{'running': []}, {'queue_running': [], 'queue_pending': []}]):
-            m.idle(True, True, 'http://worker', 'key')
-
-    def test_loaded_llm_refused_even_if_idle(self):
-        with patch.object(m, 'http', return_value={'running': [{'model': 'a', 'state': 'ready'}]}):
-            with self.assertRaisesRegex(RuntimeError, 'loaded/busy'):
-                m.idle(True, False, 'http://worker', 'key')
-
     def test_busy_media_and_unknown_queue_refused(self):
         for result in ({'queue_running': [1], 'queue_pending': []},
                        {'queue_running': [], 'queue_pending': [1]}, {}, {'queue_running': None}):
@@ -222,14 +214,12 @@ class ModesTests(unittest.TestCase):
                 with self.assertRaises(RuntimeError):
                     m.idle(False, True, '', '')
 
-    def test_unknown_llm_schema_refused(self):
-        for result in ([], {}, {'running': None}):
-            with patch.object(m, 'http', return_value=result), self.assertRaises(RuntimeError):
-                m.idle(True, False, '', '')
-
-    def test_probe_failure_propagates(self):
-        with patch.object(m, 'http', side_effect=OSError('offline')), self.assertRaises(OSError):
-            m.idle(True, False, '', '')
+    def test_activity_probe_failure_prevents_setup_service_stop(self):
+        with patch.object(m, 'run') as run, patch.object(m, 'check_llm_requests', side_effect=OSError('offline')):
+            with self.assertRaisesRegex(OSError, 'offline'):
+                m.idle(True, False, 'http://worker', 'key')
+            self.assertEqual(run.call_count, 1)
+            self.assertEqual(run.call_args.args[-1], 'true')
 
     def test_transitional_service_refused(self):
         with patch.object(m, 'run', return_value=types.SimpleNamespace(stdout='activating')):

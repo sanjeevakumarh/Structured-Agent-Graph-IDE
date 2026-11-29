@@ -4,13 +4,23 @@
 # Copy config/cluster.example.json to that path and set SSH targets and checkout path.
 # SSH targets may be configured SSH aliases or user@host; no credentials in Git.
 param(
-    [ValidateSet('health','validate','setup','benchmark','calibrate')]
+    [Parameter(Position=0)]
+    [ValidateSet('health','validate','setup','benchmark','calibrate','SmokeTest')]
     [string]$Action = 'health',
+    [Parameter(Position=1)][string]$Mode,
+    [switch]$DryRun,
     [switch]$Yes,
     [switch]$SyncCatalog,
     [string]$OnlyNode
 )
 if ($SyncCatalog -and $Action -ne 'setup') { throw '-SyncCatalog requires setup.' }
+if ($Action -in @('SmokeTest','validate','benchmark','calibrate')) {
+    if (-not $Mode) { throw "$Action requires a mode. Example: .\cluster.ps1 $Action general" }
+    $Suite = if ($Action -in @('SmokeTest','validate')) { 'smoketest' } else { 'calibrate' }
+    & (Join-Path $PSScriptRoot 'cluster-mode.ps1') -Mode $Mode -Suite $Suite -Node $OnlyNode -DryRun:$DryRun
+    exit $LASTEXITCODE
+}
+if ($Mode -or $DryRun) { throw 'Mode and -DryRun apply to test suites.' }
 # Read local settings relative to this script, not the current working directory.
 $ConfigPath = Join-Path $PSScriptRoot 'config/cluster.local.json'
 if (-not (Test-Path -LiteralPath $ConfigPath -PathType Leaf)) {
@@ -82,14 +92,16 @@ $Nodes = foreach ($Name in $NodeNames) {
     @{Name=$Name; Target=$Target}
 }
 $RemoteEnv = 'export LC_ALL=C SYSTEMD_COLORS=0 SYSTEMD_PAGER=cat; '
-$Option = if ($Action -eq 'setup') { '--install' } elseif ($Action -eq 'validate') { '--liveness' } else { "--$Action" }
-if ($Yes -and $Action -in @('setup','calibrate','benchmark')) { $Option += ' --yes' }
+$Option = if ($Action -eq 'setup') { '--install' } else { "--$Action" }
+if ($Yes -and $Action -eq 'setup') { $Option += ' --yes' }
 if ($Action -eq 'setup') {
+    $Release = & $InventoryPython @InventoryArgs --version
+    if ($LASTEXITCODE -ne 0) { throw 'Cannot determine controller release.' }
     # Verify every checkout before destructive changes on any node.
     foreach ($Node in $Nodes) {
         $Version = & ssh @SSH -T $Node.Target "$RemoteEnv cd $Repo && bash common/setup.sh $($Node.Name) --version"
-        if ($LASTEXITCODE -ne 0 -or (($Version -join ' ') -notmatch 'local-ai-cluster\s+v?0\.11\b')) {
-            throw "Setup aborted: $($Node.Name) needs v0.11.2 or later for all-mode setup. Update its checkout first."
+        if ($LASTEXITCODE -ne 0 -or ($Release -notin @($Version))) {
+            throw "Setup aborted: $($Node.Name) must match controller release $Release. Update its checkout first."
         }
     }
     if ($SyncCatalog) {
@@ -120,9 +132,6 @@ if ($Action -eq 'setup') {
     } finally { Remove-Variable WorkerKey -ErrorAction SilentlyContinue }
 }
 $Results = foreach ($Node in $Nodes) {
-    if ($Roles[$Node.Name] -eq 'gateway' -and $Action -in @('benchmark','calibrate')) {
-        [pscustomobject]@{Node=$Node.Name; Status='N/A'; ExitCode=0}; continue
-    }
     Write-Host "`n=== $($Node.Name): $Action ===" -ForegroundColor Cyan
     $Command = "$RemoteEnv cd $Repo && bash common/setup.sh $($Node.Name) $Option"
     $TTY = if ($Action -in @('setup','benchmark','calibrate')) { '-tt' } else { '-T' }

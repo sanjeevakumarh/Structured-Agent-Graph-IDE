@@ -19,6 +19,7 @@ ROOT = Path.home() / 'inference'
 LLM = 'local-ai-inference.service'
 MEDIA = 'local-ai-media.service'
 from inventory import profiles, gateway, members, cluster_models
+from setup_state import components, checkout_stamp, file_stamp
 
 
 def media_backend(node):
@@ -185,6 +186,7 @@ def provision_catalog(node, catalog):
     else:
         c.desired = {alias: c.desired[alias] for mode in c.c['modes'].values()
                      if mode.get('catalog') == 'standard' for alias in mode['models']}
+    c._reuse_verified = True
     rendered, _ = c.render_worker()
     atomic(dest / (catalog + '.yaml'), yaml.safe_dump(rendered, sort_keys=False))
     interlock()
@@ -227,6 +229,11 @@ def repair_media_unit(install, path, node, base):
     expected = media_unit(base, Path(receipt['runtime']), media_backend(node)).encode()
     # Previous releases quoted scalar paths as if they were ExecStart arguments.
     legacy = re.sub(rb'^(WorkingDirectory|EnvironmentFile)=(.+)$', rb'\1="\2"', expected, flags=re.M)
+    if not path.exists() and receipt['unit'] in {hashlib.sha256(data).hexdigest() for data in (expected, legacy)}:
+        install_text(path, expected.decode())
+        run('sudo', 'systemctl', 'daemon-reload')
+        write(install, dict(receipt, unit=digest(path)))
+        return
     current = path.read_bytes()
     if current == expected and receipt['unit'] == hashlib.sha256(expected).hexdigest():
         return
@@ -313,7 +320,7 @@ def verify_media(node):
     print('Runtime smoke test passed. Checkpoint/workflow output quality remains experimental.')
 
 
-def validate_catalog(node, catalog, quiesced):
+def validate_catalog(node, catalog, quiesced, profile):
     """Explicit inference test, isolated from daily switching; no downloads."""
     import yaml
     from manage import Cluster, atomic, api, offload_counts
@@ -323,11 +330,8 @@ def validate_catalog(node, catalog, quiesced):
     c = Cluster(argparse.Namespace(node=node, backend=None, dry_run=False, model=None))
     path = ROOT / 'config/catalogs' / (catalog + '.yaml')
     require(path.is_file(), 'Provision catalog first')
-    if catalog == 'abliterated':
-        c.desired = catalog_models(c)
-    else:
-        c.desired = {alias: c.desired[alias] for mode in c.c['modes'].values()
-                     if mode.get('catalog') == 'standard' for alias in mode['models']}
+    available = catalog_models(c) if catalog == 'abliterated' else c.desired
+    c.desired = {alias: available[alias] for alias in c.c['modes'][profile]['models']}
     original = c.native.read_bytes()
     outputs = {}
     try:
@@ -366,7 +370,6 @@ def setup_worker(c):
     print(f"{node}: prepare catalogs {list(catalogs)} and media bundles {list(bundles)}", flush=True)
     if c.a.dry_run:
         return
-    prepare_gpu_probe()
     fresh = not (c.cfg / 'seed-complete.json').is_file()
     if not (c.cfg / 'worker.key').exists():
         # The gateway owns the shared key, even before LiteLLM is installed.
@@ -381,11 +384,42 @@ def setup_worker(c):
         c.prepare()
         atomic(c.cfg / 'worker.key', key + '\n')
     if fresh:
+        prepare_gpu_probe()
         c.reconcile()
     require(c.native.is_file() and c.service_path().is_file(), 'Managed baseline installation is incomplete')
     c.service_owned()
+    cache = c.cfg / 'setup-state.json'
+    checkout = checkout_stamp(REPO)
+    saved = read(cache) if cache.is_file() else {}
+    before = components(c, catalogs, bundles)
+    previous_state = saved.get('components', {}) if saved.get('setup_code') == checkout['setup_code'] else {}
+    changed = {key for key, value in before.items() if not value or previous_state.get(key) != value}
+    if not c.active.is_file():
+        raise RuntimeError('Missing active.json for installed worker; inspect the baseline installation')
+    if not changed and (not bundles or (c.cfg / 'media.env').is_file()):
+        llm, media = active(LLM), active(MEDIA)
+        require(not (llm and media), 'Conflicting accelerator services')
+        if media:
+            media_ready(node)
+        elif llm:
+            c.liveness()
+        elif (c.cfg / 'mode-state.json').is_file() and read(c.cfg / 'mode-state.json').get('mode') == 'off':
+            print(f'{node}: staged files verified; worker is switched off')
+        else:
+            changed.update(before)
+        if not changed:
+            if saved.get('commit') != checkout['commit']:
+                write(cache, dict(checkout, components=before))
+            print(f"{node}: setup current at {checkout['commit']}; verified installed files")
+            return
+    if not fresh:
+        prepare_gpu_probe()
     install = c.cfg / 'media-install.json'
     refresh = bundles and (not install.is_file() or read(install).get('manifest') != digest(REPO / 'config/profiles/media.yaml'))
+    if bundles and install.is_file():
+        base = private_path(c.c['media_storage'])
+        refresh = refresh or not all(path.is_file() for path in (base / 'venv/bin/python',
+                        Path(read(install)['runtime']) / 'main.py', c.cfg / 'media.env', base / 'installed-packages.txt'))
     uv = media_uv(c) if refresh else None
     llm, media = active(LLM), active(MEDIA)
     require(not (llm and media), 'Conflicting accelerator services')
@@ -396,16 +430,19 @@ def setup_worker(c):
     try:
         gpu_free()
         for catalog in catalogs:
-            provision_catalog(node, catalog)
-        if bundles:
+            if catalog in changed:
+                provision_catalog(node, catalog)
+        if bundles and (refresh or 'media-runtime' in changed or any('bundle/' + b in changed for b in bundles)):
             if install.is_file():
                 repair_media_unit(install, Path('/etc/systemd/system') / MEDIA, node,
                                   private_path(c.c['media_storage']))
             if uv is not None:
                 provision_media(node, c.c['media_storage'], uv)
-            verify_media(node)
+            if refresh or 'media-runtime' in changed:
+                verify_media(node)
             for bundle in bundles:
-                download_media(bundle)
+                if 'bundle/' + bundle in changed or refresh:
+                    download_media(bundle)
             run('sudo', 'systemctl', 'start', MEDIA)
             try:
                 media_ready(node)
@@ -431,6 +468,9 @@ def setup_worker(c):
             gpu_free()
             run('sudo', 'systemctl', 'start', LLM)
             c.wait_ready()
+    after = components(c, catalogs, bundles)
+    require(all(after.values()), 'Setup finished with missing staged files')
+    write(cache, dict(checkout, components=after))
     print(f"{node}: prepared {', '.join(selections)}")
 
 
@@ -478,13 +518,21 @@ def download_media(bundle):
     install = read(ROOT / 'config/media-verified.json')
     require(install['manifest'] == digest(REPO / 'config/profiles/media.yaml'), 'Revalidate changed runtime first')
     base = private_path(install['base'])
+    cache = base / 'verified-files.json'
+    verified = read(cache) if cache.is_file() else {}
     for item in manifest()['models']:
         if bundle not in item['bundles']:
             continue
         target = base / 'models' / item['destination']
         require(target.resolve().is_relative_to(base / 'models'), 'Unsafe model destination')
-        download('https://huggingface.co/' + item['repo'] + '/resolve/' + item['revision'] + '/' + item['file'],
-                 target, item['sha256'], item['size'], reserve=15 * 1024**3)
+        require(not target.is_symlink(), 'Unsafe model destination')
+        key = item['destination']
+        if (not target.is_file() or verified.get(key) != [item['sha256'], file_stamp(target)]
+                or target.stat().st_size != item['size']):
+            download('https://huggingface.co/' + item['repo'] + '/resolve/' + item['revision'] + '/' + item['file'],
+                     target, item['sha256'], item['size'], reserve=15 * 1024**3)
+            verified[key] = [item['sha256'], file_stamp(target)]
+            write(cache, verified)
         view = base / 'bundles' / bundle / item['destination']
         view.parent.mkdir(parents=True, exist_ok=True)
         if not view.exists():
@@ -558,7 +606,7 @@ def switch(node, mode, catalog, quiesced, profile=None):
         if backend == 'xpu':
             require(selected, 'Select a reviewed XPU video profile')
             check_xpu_review(node, proof['manifest'], selected['bundles'][0])
-    if standard and llm and prepared == yaml.safe_load(c.native.read_bytes()):
+    if mode == 'general' and llm and prepared == yaml.safe_load(c.native.read_bytes()):
         found = http(c.endpoint + '/v1/models', c.key('worker'))
         if set(prepared['models']) == {x['id'] for x in found['data']}:
             write(ROOT / 'config/mode-state.json', {'mode': profile or mode, 'catalog': catalog, 'node': node})
@@ -614,6 +662,8 @@ def ssh_command(node):
 def remote(args):
     ssh, prefix = ssh_command(args.node)
     command = ['bash', 'common/setup.sh', '--modes', args.action, '--node', args.node, '--catalog', args.catalog]
+    if getattr(args, 'suite', None):
+        command += ['--suite', args.suite]
     if getattr(args, 'profile', None):
         command += ['--profile', args.profile]
     if getattr(args, 'roles', False):
@@ -661,8 +711,19 @@ def cluster(args, nodes):
     if not active_nodes:
         print('No enabled nodes.')
     failures = []
+    suite = getattr(args, 'suite', None)
+    media_suite = suite and cluster_models()['modes'][args.profile]['runtime'] == 'comfyui'
+    if suite and args.node != name:
+        eligible = [n for n, role in active_nodes.items() if role != 'gateway'
+                    and (not media_suite or nodes[n].get('runtime') == 'llama-swap')]
+        require(eligible, f'No enabled worker can exercise {args.profile}')
     for node, role in active_nodes.items():
-        if args.profile and role == 'gateway':
+        if media_suite and nodes[node].get('runtime') in ('ollama', 'geniex'):
+            if args.node:
+                raise RuntimeError(f'{node} has no media runtime for {args.profile}')
+            print(f'{node}: skip (no media runtime)')
+            continue
+        if args.profile and role == 'gateway' and not suite:
             print(node + ': LiteLLM router')
             continue
         action = 'general' if args.profile else 'status'
@@ -675,13 +736,17 @@ def cluster(args, nodes):
             continue
         print(f'{node}: {args.profile or action}', flush=True)
         try:
+            if role == 'gateway' and sys.platform == 'darwin' and suite:
+                subprocess.run(['bash', str(REPO / 'common/setup.sh'), '--modes', 'status', '--node', node,
+                                '--profile', args.profile, '--suite', suite], check=True)
+                continue
             if role == 'gateway' and sys.platform == 'darwin':
                 gateway_status(node)
                 continue
             remote(argparse.Namespace(**{**vars(args), 'node': node, 'action': action,
                                          'quiesced': bool(args.profile)}))
-        except (RuntimeError, OSError, KeyError) as error:
-            if args.profile:
+        except (RuntimeError, OSError, KeyError, subprocess.CalledProcessError) as error:
+            if args.profile and not suite:
                 raise RuntimeError(f'{node}: {error}') from error
             failures.append(f'{node}: {error}')
     require(not failures, '\n'.join(failures))
@@ -692,6 +757,7 @@ def main():
     p.add_argument('action', choices=['cluster', 'inventory', 'status', 'general', 'video', 'off', 'provision-catalog', 'validate-catalog', 'provision-router', 'router-start', 'provision-media', 'verify-media', 'download-media'])
     nodes = profiles()
     p.add_argument('--node', choices=nodes)
+    p.add_argument('--suite', choices=['smoketest', 'calibrate'])
     p.add_argument('--roles', action='store_true', help='Include roles in inventory output')
     p.add_argument('--catalog', choices=['standard', 'abliterated'], default='standard')
     p.add_argument('--profile', choices=cluster_models()['modes'])
@@ -701,6 +767,8 @@ def main():
     p.add_argument('--bundle', choices=sorted({bundle for item in manifest()['models'] for bundle in item['bundles']}))
     p.add_argument('--dry-run', action='store_true')
     a = p.parse_args()
+    if (a.suite or a.action == 'validate-catalog') and not a.profile:
+        p.error('Choose a mode for the requested suite')
     if a.action == 'cluster':
         return cluster(a, nodes)
     if a.action == 'inventory':
@@ -715,6 +783,14 @@ def main():
     if not a.node:
         p.error('--node is required for this action')
     role = nodes[a.node]['role']
+    if a.suite:
+        if a.dry_run:
+            print(a.node, a.suite, a.profile)
+            return
+        if a.remote:
+            return remote(a)
+        from suites import locked_suite
+        return locked_suite(a)
     if nodes[a.node].get('runtime') in ('ollama', 'geniex'):
         require(a.action == 'status' or a.profile, 'Choose a cluster mode or status for the edge runtime')
         profile = nodes[a.node]
@@ -728,7 +804,10 @@ def main():
         return
     if a.profile:
         selection = nodes[a.node]['modes'][a.profile]
-        a.action = {'llm': 'general', 'comfyui': 'video'}[selection['runtime']]
+        if a.action == 'validate-catalog':
+            require(selection['runtime'] == 'llm', 'Catalog validation requires a language mode')
+        else:
+            a.action = {'llm': 'general', 'comfyui': 'video'}[selection['runtime']]
         a.catalog = selection.get('catalog', 'standard')
         print(a.node, a.profile, selection['runtime'], ', '.join(selection['models']), flush=True)
     if a.remote:
@@ -762,7 +841,7 @@ def main():
         elif a.action == 'provision-catalog':
             provision_catalog(a.node, a.catalog)
         elif a.action == 'validate-catalog':
-            validate_catalog(a.node, a.catalog, a.quiesced)
+            validate_catalog(a.node, a.catalog, a.quiesced, a.profile)
         elif a.action == 'provision-media':
             from manage import Cluster
             c = Cluster(argparse.Namespace(node=a.node, backend=None, dry_run=False))

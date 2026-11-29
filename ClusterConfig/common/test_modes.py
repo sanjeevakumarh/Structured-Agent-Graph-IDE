@@ -141,13 +141,14 @@ class ModesTests(unittest.TestCase):
         for node in (fixtures.AMD, fixtures.XPU, fixtures.CUDA):
             with self.subTest(node=node), tempfile.TemporaryDirectory() as tmp:
                 cfg = Path(tmp)
-                c = Mock(cfg=cfg, native=cfg / 'native', v={'version': 'test'})
+                c = Mock(active=cfg / 'active', cfg=cfg, native=cfg / 'native', v={'version': 'test'})
                 c.c = fixtures.NODES[node]
                 c.a.dry_run = False
                 c.service_path.return_value = cfg / 'unit'
-                for path in (c.native, c.service_path(), cfg / 'seed-complete.json', cfg / 'worker.key'):
+                for path in (c.active, c.native, c.service_path(), cfg / 'seed-complete.json', cfg / 'worker.key'):
                     path.touch()
-                with patch.object(m, 'ROOT', cfg), patch.object(m, 'prepare_gpu_probe'), patch.object(m, 'active', side_effect=[True, False, False, False]), patch.object(m, 'idle'), patch.object(m, 'gpu_free'), patch.object(m, 'run') as run, patch.object(m, 'provision_catalog') as provision, patch.object(m, 'validate_catalog') as validation, patch.object(m, 'media_uv', return_value='managed-uv') as resolve_uv, patch.object(m, 'provision_media') as media, patch.object(m, 'verify_media'), patch.object(m, 'media_ready') as ready, patch.object(m, 'download_media') as bundles:
+                groups = dict.fromkeys(['standard', 'abliterated', 'media-runtime'] + ['bundle/' + b for mode in c.c['modes'].values() for b in mode.get('bundles', [])], 'fingerprint')
+                with patch.object(m, 'components', return_value=groups), patch.object(m, 'write'), patch.object(m, 'ROOT', cfg), patch.object(m, 'prepare_gpu_probe'), patch.object(m, 'active', side_effect=[True, False, False, False]), patch.object(m, 'idle'), patch.object(m, 'gpu_free'), patch.object(m, 'run') as run, patch.object(m, 'provision_catalog') as provision, patch.object(m, 'validate_catalog') as validation, patch.object(m, 'media_uv', return_value='managed-uv') as resolve_uv, patch.object(m, 'provision_media') as media, patch.object(m, 'verify_media'), patch.object(m, 'media_ready') as ready, patch.object(m, 'download_media') as bundles:
                     m.setup_worker(c)
                     c.reconcile.assert_not_called()
                     self.assertEqual([call.args[1] for call in provision.call_args_list], ['standard', 'abliterated'])
@@ -161,6 +162,28 @@ class ModesTests(unittest.TestCase):
                         media.assert_called_once_with(node, c.c['media_storage'], 'managed-uv')
                     self.assertEqual(media.call_count, bool(expected))
                     self.assertEqual(ready.call_count, bool(expected))
+
+    def test_current_setup_only_checks_liveness_and_probe_failure_preserves_service(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg = Path(tmp)
+            c = Mock(cfg=cfg, native=cfg / 'native', active=cfg / 'active')
+            c.c = fixtures.NODES[fixtures.CUDA]
+            c.a.dry_run = False
+            c.service_path.return_value = cfg / 'unit'
+            for path in (c.active, c.native, c.service_path(), cfg / 'seed-complete.json', cfg / 'worker.key', cfg / 'media.env'):
+                path.touch()
+            groups = {'standard': 'verified'}
+            (cfg / 'setup-state.json').write_text(json.dumps(dict(m.checkout_stamp(m.REPO), components=groups)))
+            with patch.object(m, 'components', return_value=groups), patch.object(m, 'active', side_effect=[True, False]), patch.object(m, 'prepare_gpu_probe') as probe, patch.object(m, 'run') as run:
+                m.setup_worker(c)
+                c.liveness.assert_called_once()
+                probe.assert_not_called()
+                run.assert_not_called()
+            with patch.object(m, 'components', return_value={'standard': None}), patch.object(m, 'prepare_gpu_probe', side_effect=RuntimeError('permission denied')), patch.object(m, 'run') as run:
+                with self.assertRaisesRegex(RuntimeError, 'permission denied'):
+                    m.setup_worker(c)
+                run.assert_not_called()
+                c.reconcile.assert_not_called()
 
     def test_missing_media_uv_uses_verified_release(self):
         import yaml
@@ -215,16 +238,6 @@ class ModesTests(unittest.TestCase):
             install.assert_called_once_with(['sudo', 'apt-get', 'install', '-y', '--no-install-recommends', 'psmisc'], check=True)
             probe.assert_called_once_with('fuser', '-V')
 
-    def test_probe_failure_preserves_running_service(self):
-        c = Mock()
-        c.c = fixtures.NODES[fixtures.AMD]
-        c.a.dry_run = False
-        with patch.object(m, 'prepare_gpu_probe', side_effect=RuntimeError('permission denied')), patch.object(m, 'run') as run:
-            with self.assertRaisesRegex(RuntimeError, 'permission denied'):
-                m.setup_worker(c)
-            run.assert_not_called()
-            c.reconcile.assert_not_called()
-
     def test_gpu_unused(self):
         with patch.object(m.glob, 'glob', return_value=['/dev/dri/renderD128']), patch.object(m, 'run', return_value=types.SimpleNamespace(returncode=1, stdout='', stderr='')):
             m.gpu_free()
@@ -244,7 +257,7 @@ class ModesTests(unittest.TestCase):
                 m.unit_quote(value)
 
     def test_all_dry_runs_have_no_effects(self):
-        for action in ('general', 'video', 'off', 'provision-media', 'provision-catalog', 'validate-catalog'):
+        for action in ('general', 'video', 'off', 'provision-media', 'provision-catalog'):
             with patch.object(sys, 'argv', ['modes.py', action, '--node', fixtures.CUDA, '--dry-run']), patch.object(m, 'run', side_effect=AssertionError('service call')), patch.object(m, 'http', side_effect=AssertionError('network')), contextlib.redirect_stdout(io.StringIO()) as out:
                 m.main()
                 self.assertEqual(json.loads(out.getvalue())['effects'], 'none')

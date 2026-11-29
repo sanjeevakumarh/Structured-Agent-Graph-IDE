@@ -146,7 +146,9 @@ if __name__ == '__main__':
     import argparse
     import sys
 
+    from release import version
     parser = argparse.ArgumentParser()
+    parser.add_argument('--version', action='version', version='local-ai-cluster v' + version())
     parser.add_argument('--gateway-yaml', action='store_true', help='Read active gateway YAML from stdin')
     parser.add_argument('--runtimes', action='store_true', help='Include runtime in gateway inventory output')
     args = parser.parse_args()

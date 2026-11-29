@@ -265,6 +265,7 @@ media_models:
   revision: 5df3a4a3ed0628002308022198249dbbbd045d09
   file: split_files/diffusion_models/wan2.2_ti2v_5B_fp16.safetensors
   destination: diffusion_models/wan2.2_ti2v_5B_fp16.safetensors
+  wan_stage: ti2v_single
   sha256: 456f901338bd9eadbded3828b819109a9b68e8a525ca5cf8d0049a69fcfeca1e
   size: 9999658848
   bundles:
@@ -291,6 +292,7 @@ media_models:
   revision: 44bd071cc0917cd6350d4592c291214dd8f60d19
   file: Wan2.2_I2V_High_R1.safetensors
   destination: diffusion_models/Wan2.2_I2V_High_R1.safetensors
+  wan_stage: i2v_high
   sha256: f0d7e6ace6b16d945588124bd384afa9b74f004c8f537d7176ac86a62a370cd1
   size: 14548610448
   bundles:
@@ -299,6 +301,7 @@ media_models:
   revision: 44bd071cc0917cd6350d4592c291214dd8f60d19
   file: Wan2.2_I2V_Low_R1.safetensors
   destination: diffusion_models/Wan2.2_I2V_Low_R1.safetensors
+  wan_stage: i2v_low
   sha256: 0aca667baee6778177c61b9a4e48b484cfcfabd53f8135aab746b1ab8a6505ea
   size: 14548610448
   bundles:
@@ -307,6 +310,7 @@ media_models:
   revision: 5df3a4a3ed0628002308022198249dbbbd045d09
   file: split_files/diffusion_models/wan2.2_i2v_high_noise_14B_fp8_scaled.safetensors
   destination: diffusion_models/wan2.2_i2v_high_noise_14B_fp8_scaled.safetensors
+  wan_stage: i2v_high
   sha256: 6122e79d55e0f235698d11d657f3b196c5273c830da00b2b013c5a048d5e6a42
   size: 14294742832
   bundles:
@@ -315,6 +319,7 @@ media_models:
   revision: 5df3a4a3ed0628002308022198249dbbbd045d09
   file: split_files/diffusion_models/wan2.2_i2v_low_noise_14B_fp8_scaled.safetensors
   destination: diffusion_models/wan2.2_i2v_low_noise_14B_fp8_scaled.safetensors
+  wan_stage: i2v_low
   sha256: 5471a457b6ac404202a5fbe6c11595a3d5641fc766b00f38763f72303fffc21e
   size: 14294742832
   bundles:
@@ -323,6 +328,7 @@ media_models:
   revision: 5df3a4a3ed0628002308022198249dbbbd045d09
   file: split_files/diffusion_models/wan2.2_t2v_high_noise_14B_fp8_scaled.safetensors
   destination: diffusion_models/wan2.2_t2v_high_noise_14B_fp8_scaled.safetensors
+  wan_stage: t2v_high
   sha256: cad711ae211c8b23455ec68cd6a190a33a3d874234a77eb57266d73f8f0e6c9f
   size: 14293923632
   bundles:
@@ -332,6 +338,7 @@ media_models:
   revision: 5df3a4a3ed0628002308022198249dbbbd045d09
   file: split_files/diffusion_models/wan2.2_t2v_low_noise_14B_fp8_scaled.safetensors
   destination: diffusion_models/wan2.2_t2v_low_noise_14B_fp8_scaled.safetensors
+  wan_stage: t2v_low
   sha256: e71b96d7c82e638694c5e7fb98fac4bfb0e4ddc5fbbb4b1df40da8f0f1278a97
   size: 14293923632
   bundles:
@@ -341,6 +348,7 @@ media_models:
   revision: 5df3a4a3ed0628002308022198249dbbbd045d09
   file: split_files/loras/wan2.2_i2v_lightx2v_4steps_lora_v1_high_noise.safetensors
   destination: loras/wan2.2_i2v_lightx2v_4steps_lora_v1_high_noise.safetensors
+  wan_stage: i2v_high
   sha256: d176c808d6fc461999b68e321efcb7501b20b8c3797523ed0df14f7d1deff11e
   size: 1226977424
   bundles:
@@ -350,6 +358,7 @@ media_models:
   revision: 5df3a4a3ed0628002308022198249dbbbd045d09
   file: split_files/loras/wan2.2_i2v_lightx2v_4steps_lora_v1_low_noise.safetensors
   destination: loras/wan2.2_i2v_lightx2v_4steps_lora_v1_low_noise.safetensors
+  wan_stage: i2v_low
   sha256: 024f21de095bc8fad9809ded3e9e49a2e170dcf27075da8145ba7d60d8aab7f9
   size: 1226977424
   bundles:
@@ -359,6 +368,7 @@ media_models:
   revision: 5df3a4a3ed0628002308022198249dbbbd045d09
   file: split_files/loras/wan2.2_t2v_lightx2v_4steps_lora_v1.1_high_noise.safetensors
   destination: loras/wan2.2_t2v_lightx2v_4steps_lora_v1.1_high_noise.safetensors
+  wan_stage: t2v_high
   sha256: 698321cb86bd30c4af06c9b84e656a1048c8cb54e06d50694536fb5de37fde41
   size: 1226977424
   bundles:
@@ -368,6 +378,7 @@ media_models:
   revision: 5df3a4a3ed0628002308022198249dbbbd045d09
   file: split_files/loras/wan2.2_t2v_lightx2v_4steps_lora_v1.1_low_noise.safetensors
   destination: loras/wan2.2_t2v_lightx2v_4steps_lora_v1.1_low_noise.safetensors
+  wan_stage: t2v_low
   sha256: ec95216e614b3c132c11bfb387b11feedf62163150ccc9068bca8a189771e75a
   size: 1226977424
   bundles:

@@ -16,6 +16,8 @@ Run commands from `ClusterConfig`. On a new machine, complete the [first-install
 
    The four choices are `general`, `general-abliterated`, `video`, and `video-abliterated`. Switching uses the installed files. To see what is running, use `status` in place of the mode.
 
+On repeat setup, each node records the Git commit and checks its effective configuration and installed files against `~/inference/config/setup-state.json`. A current worker checks the active service and returns. A deliberately switched-off worker verifies its staged files and stays off. The first setup after upgrading to v1.0 builds the verification cache. The banner starts at the version in `VERSION` and increments its last number once per subsequent first-parent commit. Use `python common/release.py` to see this checkout’s version. On later runs, changed file metadata triggers re-verification of the affected assets.
+
 ## First-install prerequisites
 
 - Put the reviewed checkout on every participating machine. Set `nodes` in the [Mac inventory](config/macmini.yaml). On each controller, copy [cluster.example.json](config/cluster.example.json) to `config/cluster.local.json` and set its SSH targets and remote checkout path.
@@ -31,11 +33,23 @@ Run commands from `ClusterConfig`. On a new machine, complete the [first-install
 | Redeploy a catalog edit from Windows | `.\cluster.ps1 setup -SyncCatalog` |
 | Add a new node | Run its setup script locally, then [add it to service](#add-or-remove-a-node-from-service). |
 | Check cluster health | `.\cluster.ps1 health` |
-| Test liveness | `.\cluster.ps1 validate` |
+| Smoke-test one mode | `.\cluster.ps1 SmokeTest general` or `./cluster.sh SmokeTest general` |
+| Measure one mode | `.\cluster.ps1 calibrate video` or `./cluster.sh calibrate video` |
 | Switch only Z820 | `.\cluster-mode.ps1 video -Node z820` or `./cluster-mode.sh video --node z820` |
 | Preview a switch locally | `.\cluster-mode.ps1 video -DryRun` or `./cluster-mode.sh video --dry-run` |
 
-Liveness exercises one active serving path per node. The Mac tests its local route, and a worker serving ComfyUI answers through its media API. A failed switch stops at that member. Use `status` to see which members changed.
+## Test a mode
+
+Setup stages all four modes once. For either suite, pause client submissions and pass the mode you want to exercise. The suite activates that mode on the enabled workers and leaves it selected. Add `-OnlyNode NAME` on Windows or `--node NAME` in Bash for one worker. Use `-DryRun` or `--dry-run` to preview.
+
+| Suite | What runs |
+|---|---|
+| SmokeTest | One short chat completion per selected language model, or one small Wan render per selected pipeline. Video passes after ComfyUI returns decoded frames. |
+| calibrate | Each selected language model gets up to three context settings: a short baseline, its configured context and its target. Each runs one retrieval trial per configured slot. A failure skips larger contexts for that model. Each selected Wan pipeline renders three combinations of resolution and frame count. |
+
+Both suites use staged assets. Video runs keep previews in private ComfyUI storage and respect the XPU workflow approval. The Mac checks its route inventory and, in language modes, its local serving path. Native edge nodes participate in language modes with their configured chat model and three calibration output budgets. Video suites skip chat-only nodes. The reported edge context can be fixed by the vendor runtime.
+
+Each node prints the path to `~/inference/benchmarks/<mode>-<suite>-<run>/report.json`. Language calibration records throughput, first-token latency, retrieval accuracy and memory. Video reports record bundle, pipeline, dimensions, seed, frame count and elapsed time, including any weight loading. Review measurements before changing the catalog. A failed member makes the suite exit nonzero after the other enabled members have been checked.
 
 ## Add or remove a node from service
 
@@ -110,12 +124,12 @@ For an alternate checkpoint, add its exact gateway alias to the example's model 
 | Entry point | Actions and options |
 |---|---|
 | `cluster-mode.sh` / `cluster-mode.ps1` | Four mode names or `status`. Bash accepts `--node NAME`, `--dry-run`. PowerShell accepts `-Node NAME`, `-DryRun`. |
-| `cluster.ps1` | `setup`, `health`, `validate`, `benchmark`, `calibrate`. Use `-OnlyNode NAME` for individual checks or measurements. Single-node setup uses the node’s own script. `-Yes` approves setup or measurement prompts. |
-| `setup-<node>.sh` | Default or `--install` prepares the node. `--dry-run` previews. `--health` checks discovery, `--liveness` tests one serving path, `--validate` runs detailed checks. Use `--apply-routes` on the Mac and `--init-keys` for gateway key initialization. |
-| Measurement | `--benchmark`, `--calibrate`, `--model ALIAS`, `--backend BACKEND`. Calibration accepts `--cache-type` and `--apply` to write a measured recommendation. |
+| `cluster.ps1` | `setup`, `health`, `SmokeTest MODE`, `calibrate MODE`. `validate MODE` and `benchmark MODE` are aliases for the two suites. Use `-OnlyNode NAME` for individual checks or measurements. Single-node setup uses the node’s own script. `-Yes` approves setup or measurement prompts. |
+| `setup-<node>.sh` | Default or `--install` prepares the node. `--dry-run` previews. `--health` checks discovery, `--liveness --mode MODE` and `--validate --mode MODE` run the mode smoke test. Use `--apply-routes` on the Mac and `--init-keys` for gateway key initialization. |
+| Node-local suite | `./setup-<node>.sh --calibrate --mode MODE` or `--validate --mode MODE` on that machine. |
 | Baseline maintenance | `--seed`, `--migrate`, `--models`, `--cleanup`, `--reset`, `--uninstall`, `--purge`, `--start`, `--stop`. Some actions reconcile or prune weights. Multi-profile protection blocks incompatible operations. See `./setup-gmini.sh --help` for destructive effects, `--reclaim-first`, `--prune`, and `--yes`. |
 | Individual provisioning and diagnostics | `bash common/setup.sh --modes --help` lists the catalog, media, router, and inventory actions and their options. |
 
 ### Detailed checkpoint testing
 
-For checkpoint compatibility and sample quality, pause clients on the chosen worker and run `bash common/setup.sh --modes off --node gmini --quiesced`, then `bash common/setup.sh --modes validate-catalog --node gmini --catalog abliterated --quiesced` (Gmini shown). Review the samples in `~/inference/config/catalogs/abliterated.compatibility.json` and switch back to the desired mode. Routine setup and cluster validation use liveness checks.
+For checkpoint compatibility and sample quality, pause clients on the chosen worker and run `bash common/setup.sh --modes off --node gmini --quiesced`, then `bash common/setup.sh --modes validate-catalog --node gmini --profile general-abliterated --quiesced` (Gmini shown). Review the samples in `~/inference/config/catalogs/abliterated.compatibility.json` and switch back to the desired mode. Setup uses a short liveness check. Run the suites separately when you need mode-specific evidence.

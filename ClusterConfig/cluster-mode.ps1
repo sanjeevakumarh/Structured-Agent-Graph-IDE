@@ -3,12 +3,14 @@
 param(
     [Parameter(Position=0)]
     [string]$Mode = 'status',
+    [ValidateSet('smoketest','calibrate')][string]$Suite,
     [Alias('dry-run','-dry-run')][switch]$DryRun,
     [Alias('-node')][string]$Node
 )
 $entry = Join-Path $PSScriptRoot 'common/modes.py'
 $arguments = @($entry, 'cluster')
 if ($Mode -ne 'status') { $arguments += @('--profile', $Mode) }
+if ($Suite) { $arguments += @('--suite', $Suite.ToLowerInvariant()) }
 if ($Node) { $arguments += @('--node', $Node) }
 if ($DryRun) { $arguments += '--dry-run' }
 if (Get-Command python -ErrorAction SilentlyContinue) {

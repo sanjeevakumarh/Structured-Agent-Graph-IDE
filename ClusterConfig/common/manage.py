@@ -34,7 +34,8 @@ import yaml
 from inventory import runtime_name, load_profile, cluster_models
 
 REPO = Path(__file__).resolve().parents[1]
-RELEASE = '0.11.2'
+from release import version
+RELEASE = version()
 MARK = '.local-ai-cluster'
 SERVICE = 'local-ai-inference.service'
 LABEL = 'local.cluster.gateway'
@@ -691,6 +692,17 @@ class Cluster:
         verified = getattr(self, '_verified', {})
         if alias in verified:
             return verified[alias]
+        from setup_state import file_stamp
+        if getattr(self, '_reuse_verified', False) and receipt.is_file() and owned(folder):
+            records = json.loads(receipt.read_text())
+            source = spec['source']
+            names = source['files'] + source.get('projector', {}).get('files', [])
+            if [r['name'] for r in records] == names and all(
+                    (folder / name).resolve() == folder.resolve() / name and
+                    (folder / name).is_file() and r.get('stamp') == file_stamp(folder / name)
+                    for name, r in zip(names, records)):
+                say('CURRENT ' + alias)
+                return folder, records
         sources = getattr(self, '_sources', {}).get(alias)
         if sources is None:
             sources = model_sources(spec, self.store)
@@ -729,7 +741,7 @@ class Cluster:
                         continue
                     download(url, dest, digest, size, self.c.get('reserve_gib', 15) * 2**30)
             check_gguf(dest)
-            records.append({'name': filename, 'size': size, 'sha256': digest, 'mtime': dest.stat().st_mtime_ns})
+            records.append({'name': filename, 'size': size, 'sha256': digest, 'mtime': dest.stat().st_mtime_ns, 'stamp': file_stamp(dest)})
         if len(records) == len(expected):
             atomic(receipt, json.dumps(records, indent=2))
             say('VERIFIED ' + alias)
@@ -1452,7 +1464,7 @@ class Cluster:
 def main():
     from inventory import profiles
     parser = argparse.ArgumentParser(description='Local AI cluster: one profile, native services, pinned artifacts.')
-    parser.add_argument('--version', action='version', version='local-ai-cluster ' + RELEASE)
+    parser.add_argument('--version', action='version', version='local-ai-cluster v' + RELEASE)
     parser.add_argument('node', choices=profiles())
     group = parser.add_mutually_exclusive_group()
     for flag, helptext in [('apply-routes', 'Apply enabled Mac gateway routes without contacting workers'), ('install', 'Set up this node for all configured modes (default)'), ('seed', 'Clean baseline deployment, no rollback'), ('migrate', 'Alias for clean seed deployment'), ('models', 'Sync desired models; remove obsolete managed weights first'), ('cleanup', 'Remove obsolete managed model directories'), ('reset', 'Rebuild managed runtime; preserve models/cache'), ('uninstall', 'Remove managed runtime/service; preserve weights'), ('purge', 'Remove managed runtime and owned weights; preserve keys/cache'), ('start', 'Start managed service'), ('stop', 'Stop managed service'), ('health', 'Read-only system/API health'), ('liveness', 'Test one local serving path'), ('validate', 'Execute inference on configured models; optionally select --model'), ('benchmark', 'Benchmark all enabled models or select --model'), ('calibrate', 'Measure real long-context prompts; optionally select --model'), ('init-keys', 'Create local gateway and worker keys on Mac')]:
@@ -1465,9 +1477,25 @@ def main():
     parser.add_argument('--reclaim-first', action='store_true', help='With --cleanup stop managed inference if obsolete weights are still referenced; seed always reclaims first')
     parser.add_argument('--apply', action='store_true', help='Apply measured context/cache recommendation to source YAML; deploy separately')
     parser.add_argument('--cache-type', choices=['f16','q8_0','q4_0'], help='Test only this KV cache type during calibration')
+    parser.add_argument('--mode', choices=cluster_models()['modes'], help='Required for workload tests')
     a = parser.parse_args()
     say('local-ai-cluster v' + RELEASE)
     a.action = a.action or 'install'
+    if a.action in ('liveness', 'validate', 'benchmark', 'calibrate'):
+        if not a.mode:
+            parser.error('Pass --mode MODE to test a single workload')
+        if a.apply or a.cache_type or a.backend or a.model:
+            parser.error('Mode suites use the catalog settings and write reports for manual review')
+        if a.dry_run:
+            say(f'{a.node}: {a.action} {a.mode} (preview)')
+            return
+        from suites import locked_suite
+        a.suite = 'smoketest' if a.action in ('validate', 'liveness') else 'calibrate'
+        a.profile = a.mode
+        a.quiesced = True
+        return locked_suite(a)
+    if a.mode:
+        parser.error('--mode applies to test suites')
     if (a.apply or a.cache_type) and a.action != 'calibrate':
         parser.error('--apply and --cache-type require --calibrate')
     if a.reclaim_first and a.action not in ('cleanup', 'seed', 'migrate', 'install', 'models'):
@@ -1524,12 +1552,27 @@ def main():
                 from modes import setup_worker
                 setup_worker(c)
             elif a.action == 'install' and c.role == 'gateway':
+                from setup_state import native_receipt
                 c.init_keys()
-                if (c.cfg / 'seed-complete.json').is_file():
+                receipt = c.cfg / 'setup-state.json'
+                paths = [c.native, c.active, c.service_path(), c.venv / 'bin/litellm', c.cfg / 'seed-complete.json',
+                         c.cfg / 'worker.key', c.cfg / 'gateway.key']
+                current = native_receipt(c, paths)
+                if receipt.is_file() and current['files'] and json.loads(receipt.read_text()) == current and c.service_active():
+                    c.pull_ollama()
+                    if c.gateway_tailnet and not c.gateway_forward(int(c.c['port'])):
+                        c.configure_gateway_serve()
+                    c.liveness()
+                    say('Setup current; verified gateway liveness.')
+                elif (c.cfg / 'seed-complete.json').is_file():
+                    c.pull_ollama()
+                    if not (c.venv / 'bin/litellm').is_file():
+                        c.install_gateway()
                     c.apply_routes()
                     c.liveness()
                 else:
                     c.reconcile()
+                atomic(receipt, json.dumps(native_receipt(c, paths)))
             elif a.action in ('install', 'models'):
                 c.reconcile(install=a.action == 'install')
             elif a.action in ('reset', 'purge', 'uninstall'):

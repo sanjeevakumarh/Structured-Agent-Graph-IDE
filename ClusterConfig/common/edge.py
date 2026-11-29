@@ -498,8 +498,23 @@ class Edge:
         elif action=='benchmark': self.benchmark()
         elif action=='calibrate': self.calibrate()
         elif action in ('install','models','migrate','seed'):
+            if action == 'install':
+                from setup_state import native_receipt
+                receipt = self.c.cfg / 'setup-state.json'
+                def stamp():
+                    paths = [self.state] + [p for p in (self.dropin, self.unit_path) if p.is_file()]
+                    return native_receipt(self.c, paths)
+                current = stamp()
+                if receipt.is_file() and current['files'] and json.loads(receipt.read_text()) == current and self.reachable():
+                    available = self.ids()
+                    if available == self.wanted() or (not self.spec.get('prune_native_models') and self.wanted() <= available):
+                        self.c.liveness()
+                        say('Setup current; verified native models and liveness.')
+                        return
             self.c.plan(); confirm('Reconcile edge runtime and delete all unconfigured native model tags?', self.a.yes)
             self.sync(prune=True)
+            if action == 'install':
+                atomic(receipt, json.dumps(stamp()))
         elif action=='cleanup': self.cleanup()
         elif action=='start': self.start()
         elif action=='stop': self.stop()

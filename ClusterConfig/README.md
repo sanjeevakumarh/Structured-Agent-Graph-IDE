@@ -2,9 +2,11 @@
 
 ## Quickstart
 
+The Mac mini stays online as the required router and gateway. Enable whichever nodes you want in its inventory. Windows can control the cluster through that gateway.
+
 Run commands from `ClusterConfig`. On a new machine, complete the [first-install prerequisites](#first-install-prerequisites) first.
 
-1. **Set up each node once.** Run its own script, for example `./setup-gmini.sh` on Gmini. Set up the workers and edges first, then run `./setup-macmini.sh` on the gateway Mac. Setup prepares all modes listed in each node’s YAML.
+1. **Set up each node once.** Run its own script, for example `./setup-gmini.sh` on Gmini. Set up the nodes first, then run `./setup-macmini.sh` on the gateway Mac. Setup prepares the models assigned to that machine in the [cluster catalog](config/cluster-models.yaml).
 2. **Switch from your controller.** Pause submissions and close media tunnels. Pick one mode and run the command for your platform:
 
    | From | Example |
@@ -18,7 +20,7 @@ Run commands from `ClusterConfig`. On a new machine, complete the [first-install
 
 - Put the reviewed checkout on every participating machine. Set `nodes` in the [Mac inventory](config/macmini.yaml). On each controller, copy [cluster.example.json](config/cluster.example.json) to `config/cluster.local.json` and set its SSH targets and remote checkout path.
 - Make the Mac reachable over SSH before worker setup so new workers can obtain the shared key. A worker fetching its key directly needs the same private SSH settings with a gateway target it can reach. Windows whole-cluster setup distributes the key.
-- Install working GPU drivers where applicable, Tailscale, curl, and Python with PyYAML or uv. The Mac also needs uv and Ollama. On the video worker, set `media_storage` to encrypted, non-synced storage outside Git.
+- Install working GPU drivers where applicable, Tailscale, curl, and Python with PyYAML or uv. The Mac also needs uv and Ollama. Video setup installs a verified copy of uv when needed. On the video worker, set `media_storage` to encrypted, non-synced storage outside Git.
 - For a fresh installation, `./setup-gmini.sh --dry-run` previews Gmini’s baseline cleanup and mode assets. Review the legacy paths before setup. For a worker with a completed baseline, run its updated setup script once while idle to prepare the remaining catalogs.
 
 ## Common operations
@@ -26,6 +28,7 @@ Run commands from `ClusterConfig`. On a new machine, complete the [first-install
 | Task | Command |
 |---|---|
 | Set up the whole cluster from Windows | `.\cluster.ps1 setup` |
+| Redeploy a catalog edit from Windows | `.\cluster.ps1 setup -SyncCatalog` |
 | Add a new node | Run its setup script locally, then [add it to service](#add-or-remove-a-node-from-service). |
 | Check cluster health | `.\cluster.ps1 health` |
 | Test liveness | `.\cluster.ps1 validate` |
@@ -46,28 +49,30 @@ Live health and mode commands use the edited list on their next run. Applying ch
 | What changed? | Shortest update |
 |---|---|
 | Launcher or worker code | Put the reviewed change in the checkout that executes it. For a published update on a tracking branch, run `git pull --ff-only` in each affected checkout. For a local-only change, copy the reviewed files. For a whole-cluster code update, include the controller, gateway, and every participating node. The launchers execute the code already on those machines. |
-| One worker’s standard language model selection | Edit its YAML. If the requested weights and aliases are already staged, switch that node. For new weights or changed model settings, rerun its setup script locally (for example, `./setup-p520.sh`), then switch it with `.\cluster-mode.ps1 general -Node p520`. |
+| New language checkpoint or mode selection | Follow [Deploy a new language model](#deploy-a-new-language-model). |
 | Aliases offered by the gateway | Bring the new aliases online on their workers first. Update the relevant YAML in the Mac checkout, wait for gateway requests to finish, then run `bash setup-macmini.sh --apply-routes` on the Mac. |
 
-## Configuration reference
+## Deploy a new language model
 
-| To change | Edit |
+1. Edit [config/cluster-models.yaml](config/cluster-models.yaml). The first section maps **mode → node → selection**. For an existing language checkpoint, enter its short name or an ordered list of names. Put the recommended model first. For video, enter a bundle name.
+2. For a new checkpoint, add its definition further down in the same file. Use a short name under `models` or `abliterated.models`. Assign the same name to multiple machines to reuse the definition. The router adds the node prefix to each serving alias. Pin the upstream repository, full revision, exact weights and matching vision projector where applicable. For video, list each asset under `media_models` with its bundle, destination, revision, size and SHA-256.
+3. Once every checkout has the catalog-aware scripts, run `.\cluster.ps1 setup -SyncCatalog` from Windows with the workers idle. This copies the local catalog over the participating checkouts’ catalog files and provisions workers before the gateway. Then switch to the mode you edited. For a single worker, copy the catalog to the worker and gateway, run the worker’s setup, and apply gateway routes when its aliases change.
+
+## Configuration
+
+| Setting | Source |
 |---|---|
-| Active nodes and gateway routes | [macmini.yaml](config/macmini.yaml) |
-| Models and runtime for each mode | The worker's `modes` and `models` sections in [gmini.yaml](config/gmini.yaml), [p520.yaml](config/p520.yaml), or [z820.yaml](config/z820.yaml) |
-| Native edge models shared by all four modes | `edge_models` in [nano.yaml](config/nano.yaml) or [ventunoq.yaml](config/ventunoq.yaml) |
-| Alternate language checkpoints or video bundles | [abliterated.yaml](config/profiles/abliterated.yaml) or [media.yaml](config/profiles/media.yaml) |
-| Inference runtime versions | [versions.yaml](config/versions.yaml) |
-| SSH targets and remote checkout path | The controller's private `config/cluster.local.json`. Start from [cluster.example.json](config/cluster.example.json). |
+| Workload assignments, checkpoints, gateway embedding and native model IDs | [Cluster catalog](config/cluster-models.yaml) |
+| Active members | [Mac inventory](config/macmini.yaml) |
+| Accelerator, service ports and private storage | Each machine’s `config/<node>.yaml` |
+| Software versions and media packages | [Inference runtimes](config/versions.yaml) and [media runtime](config/profiles/media.yaml) |
+| SSH targets and remote checkout | The controller’s private `config/cluster.local.json` |
 
-| Mode | Gmini | P520 | Z820 |
-|---|---|---|---|
-| general | GPT-OSS 120B, Qwen3.6 35B with vision, Coder-Next | Qwen3.8 27B Q5 with vision | Qwen3.8 27B IQ4_XS or GPT-OSS 20B |
-| general-abliterated | Heretic GPT-OSS and Qwen3.6, abliterated Coder-Next | Heretic Qwen3.8 Q5 | Heretic Qwen3.8 IQ4_XS |
-| video | General catalog for prompts and captions | General Q5 | Wan 2.2 A14B text/image-to-video with four-step adapters |
-| video-abliterated | Heretic GPT-OSS and Qwen3.6 with vision | Heretic Q5 | Community R1 image-to-video plus upstream A14B text-to-video |
+Use `.\cluster-mode.ps1 video -DryRun` or `./cluster-mode.sh video --dry-run` to see how the catalog resolves. Nano and Ventuno Q keep their native chat service. The Mac stays online as the gateway.
 
-The Mac routes language requests in all four modes. Enabled edges serve their native models across modes.
+ROCm and XPU rendering are experimental. The Ryzen runtime uses AMD’s Linux Python 3.12 wheels. The 5B Wan model handles both text and image inputs. Its published hardware example uses an RTX 4090. Output quality and memory fit on the local workers still require a render. The community bundle changes the image-to-video pair only. [AMD runtime instructions](https://rocm.docs.amd.com/projects/radeon-ryzen/en/latest/docs/install/installryz/native_linux/install-pytorch.html) · [Wan model card](https://huggingface.co/Wan-AI/Wan2.2-TI2V-5B)
+
+XPU setup stages the files and probes the service. Activation requires a reviewed clip on that accelerator. In `~/inference/config/media-xpu-reviewed.json` record the node, the manifest from `media-verified.json`, and a `bundles` map containing the verified bundle name and its digest from `<media_storage>/bundles/<bundle>/.verified.json`. Record `checkpoint_pass`, `workflow_pass` and `quality_pass` as true after review, with the evidence location in `evidence`. Outstanding hardware checks are in [TODO.md](TODO.md).
 
 ## Private video access
 

@@ -2,7 +2,6 @@
 [CmdletBinding()]
 param(
     [Parameter(Position=0)]
-    [ValidateSet('general','general-abliterated','video','video-abliterated','status')]
     [string]$Mode = 'status',
     [Alias('dry-run','-dry-run')][switch]$DryRun,
     [Alias('-node')][string]$Node

@@ -92,7 +92,7 @@ def clear_generated(c, first):
     for path in c.cfg.glob('*.native.log'):
         path.unlink(missing_ok=True)
     # First seed re-extracts pinned binaries rather than trusting old installs.
-    keep = {c.runtime.name,c.swap.name} if c.role == 'worker' else {c.venv.name}
+    keep = {c.runtime.name,c.swap.name} if c.uses_llama_swap else {c.venv.name}
     for path in c.bin.iterdir():
         if owned(path) and (first or path.name not in keep):
             safe_tree(path); remove_owned(path)
@@ -138,8 +138,8 @@ def deploy(c):
     # Authenticate and verify model sources before irreversible retirement.
     c.key('worker')
     if c.role=='gateway': c.key('gateway')
-    dirs, files, units = cleanup_plan(c) if c.role=='worker' else ([],[],[])
-    if c.role=='worker':
+    dirs, files, units = cleanup_plan(c) if c.uses_llama_swap else ([],[],[])
+    if c.uses_llama_swap:
         for path in [c.root,c.cfg,c.bin,c.models,c.cache]: safe_tree(path)
         c._sources = {a: model_sources(m,c.store) for a,m in c.desired.items()}
     confirm('Retire old inference services/weights, deploy only YAML catalog; NO ROLLBACK?', c.a.yes)
@@ -148,11 +148,11 @@ def deploy(c):
     c.stop()
     # Prevent old generated service from being restarted on reboot after failure.
     if c.service_path().exists():
-        if c.role=='worker': run('sudo','systemctl','disable',SERVICE)
+        if c.uses_llama_swap: run('sudo','systemctl','disable',SERVICE)
         run('sudo','rm','-f','--',c.service_path())
-        if c.role=='worker': run('sudo','systemctl','daemon-reload')
+        if c.uses_llama_swap: run('sudo','systemctl','daemon-reload')
     clear_generated(c,first)
-    if c.role=='worker':
+    if c.uses_llama_swap:
         for unit in units: retire_unit(unit)
         # Preserve only exact hash matches before deleting legacy stores. No
         # network weights are downloaded in this adoption phase.

@@ -484,7 +484,7 @@ def update_yaml(path, recommendations, original):
 
 
 def calibrate_cluster(c, migration=False):
-    if c.role != 'worker':
+    if not c.uses_llama_swap:
         fail('Calibration requires a managed llama.cpp worker; Mac and edge vendor runtimes are not supported')
     c.prepare(); c.service_owned()
     cfg = dict(c.c['calibration'], hardware=c.c['hardware'])
@@ -497,7 +497,7 @@ def calibrate_cluster(c, migration=False):
         fail('Unknown or disabled model')
     if not migration:
         confirm('Calibration temporarily stops inference and can take hours. Continue?', c.a.yes)
-    profile = REPO / 'config' / (c.a.node + '.yaml')
+    profile = REPO / 'config/cluster-models.yaml'
     original = profile.read_text()
     recommendations = {}
     if not migration:
@@ -559,5 +559,5 @@ def calibrate_cluster(c, migration=False):
                 if c.backend != c.c['backend']:
                     fail('Backend override differs from YAML. Review report and set backend manually before applying.')
                 confirm('Update tested context/cache fields in repository YAML? Deploy separately.', c.a.yes)
-                update_yaml(profile, recommendations, original)
+                update_yaml(profile, {a.split('/', 1)[1]: rec for a, rec in recommendations.items()}, original)
                 say('YAML updated; run setup to deploy, then commit if satisfied.')

@@ -1,0 +1,364 @@
+# First language alias is the recommended starting model. Video entries select a bundle.
+modes:
+  general:
+    runtime: llm
+    catalog: standard
+    nodes:
+      gmini: [gpt-oss-120b-mxfp4, qwen3-coder-next-80b-q4_k_m, qwen3.6-35b-a3b-ud-q4_k_m]
+      p520: [qwen3.8-27b-ud-q5_k_m, qwen3.6-35b-a3b-ud-q4_k_xl]
+      z820: [gpt-oss-20b-mxfp4, qwen3.8-27b-ud-iq4_xs]
+  general-abliterated:
+    runtime: llm
+    catalog: abliterated
+    nodes:
+      gmini: [gpt-oss-120b-heretic-mxfp4, qwen3.6-35b-heretic-q4_k_m, qwen3-coder-next-abliterated-q4_k_m]
+      p520: [qwen3.8-27b-heretic-i1-q5_k_m]
+      z820: [qwen3.8-27b-heretic-i1-iq4_xs]
+  video:
+    runtime: comfyui
+    nodes:
+      gmini: wan22-5b
+      p520: wan22-5b
+      z820: wan22-production
+  video-abliterated:
+    runtime: comfyui
+    nodes:
+      gmini: wan22-community
+      p520: wan22-community
+      z820: wan22-community
+
+models:
+  qwen3-coder-next-80b-q4_k_m:
+    source:
+      repo: unsloth/Qwen3-Coder-Next-GGUF
+      revision: 3c43105b7199f5005fd64c4d5426c0da88e91335
+      files: [Qwen3-Coder-Next-Q4_K_M.gguf]
+    parallel: 2
+    tool_test: true
+    test_request: {}
+    context: 32768
+    target_context: 131072  # calibration goal, not guaranteed fit
+    cache_type_k: f16  # safe starting value; calibrate to tune
+    cache_type_v: f16
+    flash_attention: auto
+  gpt-oss-120b-mxfp4:
+    source:
+      repo: ggml-org/gpt-oss-120b-GGUF
+      revision: 7200b74bea78b0a2964ef9f3897eefa401e890ff
+      files: [gpt-oss-120b-MXFP4.gguf]
+    args: [-b, 2048, -ub, 2048]
+    parallel: 1
+    tool_test: true
+    test_request: {reasoning_effort: low}
+    context: 32768
+    target_context: 65536  # calibration goal, not guaranteed fit
+    cache_type_k: f16  # safe starting value; calibrate to tune
+    cache_type_v: f16
+    flash_attention: auto
+  qwen3.6-35b-a3b-ud-q4_k_m:
+    source:
+      repo: unsloth/Qwen3.6-35B-A3B-GGUF
+      revision: 4a3a39659678d382ccdb388bced90e5a711cd5ea
+      files: [Qwen3.6-35B-A3B-UD-Q4_K_M.gguf, mmproj-F16.gguf]
+    parallel: 2
+    tool_test: true
+    test_request: {chat_template_kwargs: {enable_thinking: false}}
+    context: 32768
+    target_context: 131072  # calibration goal, not guaranteed fit
+    cache_type_k: f16  # safe starting value; calibrate to tune
+    cache_type_v: f16
+    flash_attention: auto
+  qwen3.8-27b-ud-q5_k_m:
+    source:
+      repo: unsloth/Qwen3.8-27B-GGUF
+      revision: db81afd1e1f5d6cca1988c9fe5c8fe0844b1cad7
+      files: [Qwen3.8-27B-UD-Q5_K_M.gguf, mmproj-F16.gguf]
+      reuse: ~/models/Qwen3.8-27B-GGUF
+    parallel: 1
+    tool_test: true
+    test_request: {chat_template_kwargs: {enable_thinking: false}}
+    context: 32768
+    target_context: 65536  # calibration goal, not guaranteed fit
+    cache_type_k: f16  # safe starting value; calibrate to tune
+    cache_type_v: f16
+    flash_attention: auto
+  qwen3.6-35b-a3b-ud-q4_k_xl:
+    source:
+      repo: unsloth/Qwen3.6-35B-A3B-GGUF
+      revision: 9280dd353ab587157920d5bd391ada414d84e552
+      files: [Qwen3.6-35B-A3B-UD-Q4_K_XL.gguf, mmproj-F16.gguf]
+      reuse: ~/models/Qwen3.6-35B-A3B-GGUF
+    parallel: 1
+    tool_test: true
+    test_request: {chat_template_kwargs: {enable_thinking: false}}
+    context: 32768
+    target_context: 65536  # calibration goal, not guaranteed fit
+    cache_type_k: f16  # safe starting value; calibrate to tune
+    cache_type_v: f16
+    flash_attention: auto
+  gpt-oss-20b-mxfp4:
+    source:
+      repo: ggml-org/gpt-oss-20b-GGUF
+      revision: 15dcfc7e7c608c6161507211ed43c5b590801b4b
+      files: [gpt-oss-20b-MXFP4.gguf]
+    parallel: 1
+    tool_test: true
+    test_request: {reasoning_effort: low}
+    context: 16384
+    target_context: 65536  # calibration goal, not guaranteed fit
+    cache_type_k: f16  # safe starting value; calibrate to tune
+    cache_type_v: f16
+    flash_attention: auto
+  qwen3.8-27b-ud-iq4_xs:
+    source:
+      repo: unsloth/Qwen3.8-27B-GGUF
+      revision: db81afd1e1f5d6cca1988c9fe5c8fe0844b1cad7
+      files: [Qwen3.8-27B-UD-IQ4_XS.gguf]
+    parallel: 1
+    tool_test: true
+    test_request: {chat_template_kwargs: {enable_thinking: false}}
+    context: 8192                    # increase only after VRAM measurement
+    target_context: 32768  # calibration goal, not guaranteed fit
+    cache_type_k: f16  # safe starting value; calibrate to tune
+    cache_type_v: f16
+    flash_attention: auto
+
+edge_models:
+  nano/qwen3.5-4b:
+    id: qwen3.5:4b
+    context: 4096
+    target_context: 16384
+    think: false
+  ventunoq/qwen3-4b-instruct-2507-w4a16:
+    id: qualcomm/Qwen3-4B-Instruct-2507:W4A16
+    think: false
+
+catalog_overlays: [abliterated]
+local_models:
+  macmini/qwen3-embedding-0.6b-q8_0: {model: 'qwen3-embedding:0.6b', embedding: true}
+
+abliterated:
+  quality_prompt: Explain how a camera lens focuses light in three sentences.
+  models:
+    gpt-oss-120b-heretic-mxfp4:
+      source:
+        repo: bartowski/kldzj_gpt-oss-120b-heretic-GGUF
+        revision: 406292f67859a86dd34853c75b573aadedf6cbda
+        files:
+        - kldzj_gpt-oss-120b-heretic-MXFP4_MOE/kldzj_gpt-oss-120b-heretic-MXFP4_MOE-00001-of-00002.gguf
+        - kldzj_gpt-oss-120b-heretic-MXFP4_MOE/kldzj_gpt-oss-120b-heretic-MXFP4_MOE-00002-of-00002.gguf
+      context: 32768
+      parallel: 1
+      tool_test: true
+      args:
+      - -b
+      - '2048'
+      - -ub
+      - '2048'
+      test_request:
+        reasoning_effort: low
+    qwen3.6-35b-heretic-q4_k_m:
+      source:
+        repo: llmfan46/Qwen3.6-35B-A3B-uncensored-heretic-GGUF
+        revision: 9d913f7df1e80f0104fbe327620afbe24e3c56ee
+        files:
+        - Qwen3.6-35B-A3B-uncensored-heretic-Q4_K_M.gguf
+        - Qwen3.6-35B-A3B-uncensored-heretic-mmproj-BF16.gguf
+      context: 32768
+      parallel: 2
+      tool_test: true
+    qwen3-coder-next-abliterated-q4_k_m:
+      source:
+        repo: bartowski/huihui-ai_Qwen3-Coder-Next-abliterated-GGUF
+        revision: 4b24fbac95c8496ceb09c3e95d15f9f9d11427d4
+        files:
+        - huihui-ai_Qwen3-Coder-Next-abliterated-Q4_K_M.gguf
+      context: 32768
+      parallel: 2
+      tool_test: true
+    qwen3.8-27b-heretic-i1-q5_k_m:
+      source:
+        repo: mradermacher/Qwen3.8-27B-heretic-ara-i1-GGUF
+        revision: 84623b1bd7236f7a10e1d80d25bcbe36b5efbdd4
+        files:
+        - Qwen3.8-27B-heretic-ara.i1-Q5_K_M.gguf
+        projector:
+          repo: mradermacher/Qwen3.8-27B-heretic-ara-GGUF
+          revision: f69c978f262c983cb312395d18bbce340260e89f
+          files: [Qwen3.8-27B-heretic-ara.mmproj-f16.gguf]
+      context: 32768
+      parallel: 1
+      tool_test: true
+    qwen3.8-27b-heretic-i1-iq4_xs:
+      source:
+        repo: mradermacher/Qwen3.8-27B-heretic-ara-i1-GGUF
+        revision: 84623b1bd7236f7a10e1d80d25bcbe36b5efbdd4
+        files:
+        - Qwen3.8-27B-heretic-ara.i1-IQ4_XS.gguf
+      context: 8192
+      parallel: 1
+      tool_test: true
+
+media_models:
+- sha256: be531024cd9018cb5b48c40cfbb6a6191645b1c792eb8bf4f8c1c6e10f924dc5
+  size: 2838303560
+  repo: Comfy-Org/Wan-2.1
+  destination: diffusion_models/wan2.1_t2v_1.3B_fp16.safetensors
+  revision: d6258323e18f14c60d37899da97ca555f3118259
+  file: split_files/diffusion_models/wan2.1_t2v_1.3B_fp16.safetensors
+  bundles:
+  - starter
+- sha256: 7b8850f1961e1cf8a77cca4c964a358d303f490833c6c087d0cff4b2f99db2af
+  size: 11366399385
+  repo: Comfy-Org/Wan-2.1
+  destination: text_encoders/umt5_xxl_fp16.safetensors
+  revision: d6258323e18f14c60d37899da97ca555f3118259
+  file: split_files/text_encoders/umt5_xxl_fp16.safetensors
+  bundles:
+  - starter
+  - image-to-video
+- sha256: 2fc39d31359a4b0a64f55876d8ff7fa8d780956ae2cb13463b0223e15148976b
+  size: 253815318
+  repo: Comfy-Org/Wan-2.1
+  destination: vae/wan_2.1_vae.safetensors
+  revision: d6258323e18f14c60d37899da97ca555f3118259
+  file: split_files/vae/wan_2.1_vae.safetensors
+  bundles:
+  - starter
+  - image-to-video
+  - wan22-community
+  - wan22-production
+- file: split_files/clip_vision/clip_vision_h.safetensors
+  destination: clip_vision/clip_vision_h.safetensors
+  size: 1264219396
+  revision: d6258323e18f14c60d37899da97ca555f3118259
+  bundles:
+  - image-to-video
+  sha256: 64a7ef761bfccbadbaa3da77366aac4185a6c58fa5de5f589b42a65bcc21f161
+  repo: Comfy-Org/Wan-2.1
+- file: split_files/diffusion_models/wan2.1_i2v_480p_14B_fp16.safetensors
+  destination: diffusion_models/wan2.1_i2v_480p_14B_fp16.safetensors
+  size: 32791377504
+  revision: d6258323e18f14c60d37899da97ca555f3118259
+  bundles:
+  - image-to-video
+  sha256: 27988f6b510eb8d5fdd7485671b54897f8683f2bba7a772c5671be21d3491253
+  repo: Comfy-Org/Wan-2.1
+- file: sd_xl_base_1.0.safetensors
+  destination: checkpoints/sd_xl_base_1.0.safetensors
+  size: 6938078334
+  revision: 462165984030d82259a11f4367a4eed129e94a7b
+  bundles:
+  - portraits
+  sha256: 31e35c80fc4829d14f90153f4c74cd59c90b779f6afe05a74cd6120b893f7e5b
+  repo: stabilityai/stable-diffusion-xl-base-1.0
+- repo: Comfy-Org/Wan-2.2
+  revision: 5df3a4a3ed0628002308022198249dbbbd045d09
+  file: split_files/diffusion_models/wan2.2_ti2v_5B_fp16.safetensors
+  destination: diffusion_models/wan2.2_ti2v_5B_fp16.safetensors
+  sha256: 456f901338bd9eadbded3828b819109a9b68e8a525ca5cf8d0049a69fcfeca1e
+  size: 9999658848
+  bundles:
+  - wan22-5b
+- repo: Comfy-Org/Wan-2.2
+  revision: 5df3a4a3ed0628002308022198249dbbbd045d09
+  file: split_files/vae/wan2.2_vae.safetensors
+  destination: vae/wan2.2_vae.safetensors
+  sha256: e40321bd36b9709991dae2530eb4ac303dd168276980d3e9bc4b6e2b75fed156
+  size: 1409400960
+  bundles:
+  - wan22-5b
+- repo: Comfy-Org/Wan-2.2
+  revision: 5df3a4a3ed0628002308022198249dbbbd045d09
+  file: split_files/text_encoders/umt5_xxl_fp8_e4m3fn_scaled.safetensors
+  destination: text_encoders/umt5_xxl_fp8_e4m3fn_scaled.safetensors
+  sha256: c3355d30191f1f066b26d93fba017ae9809dce6c627dda5f6a66eaa651204f68
+  size: 6735906897
+  bundles:
+  - wan22-5b
+  - wan22-community
+  - wan22-production
+- repo: rzgar/wan2.2-i2v-A14B-Uncensored-base
+  revision: 44bd071cc0917cd6350d4592c291214dd8f60d19
+  file: Wan2.2_I2V_High_R1.safetensors
+  destination: diffusion_models/Wan2.2_I2V_High_R1.safetensors
+  sha256: f0d7e6ace6b16d945588124bd384afa9b74f004c8f537d7176ac86a62a370cd1
+  size: 14548610448
+  bundles:
+  - wan22-community
+- repo: rzgar/wan2.2-i2v-A14B-Uncensored-base
+  revision: 44bd071cc0917cd6350d4592c291214dd8f60d19
+  file: Wan2.2_I2V_Low_R1.safetensors
+  destination: diffusion_models/Wan2.2_I2V_Low_R1.safetensors
+  sha256: 0aca667baee6778177c61b9a4e48b484cfcfabd53f8135aab746b1ab8a6505ea
+  size: 14548610448
+  bundles:
+  - wan22-community
+- repo: Comfy-Org/Wan-2.2
+  revision: 5df3a4a3ed0628002308022198249dbbbd045d09
+  file: split_files/diffusion_models/wan2.2_i2v_high_noise_14B_fp8_scaled.safetensors
+  destination: diffusion_models/wan2.2_i2v_high_noise_14B_fp8_scaled.safetensors
+  sha256: 6122e79d55e0f235698d11d657f3b196c5273c830da00b2b013c5a048d5e6a42
+  size: 14294742832
+  bundles:
+  - wan22-production
+- repo: Comfy-Org/Wan-2.2
+  revision: 5df3a4a3ed0628002308022198249dbbbd045d09
+  file: split_files/diffusion_models/wan2.2_i2v_low_noise_14B_fp8_scaled.safetensors
+  destination: diffusion_models/wan2.2_i2v_low_noise_14B_fp8_scaled.safetensors
+  sha256: 5471a457b6ac404202a5fbe6c11595a3d5641fc766b00f38763f72303fffc21e
+  size: 14294742832
+  bundles:
+  - wan22-production
+- repo: Comfy-Org/Wan-2.2
+  revision: 5df3a4a3ed0628002308022198249dbbbd045d09
+  file: split_files/diffusion_models/wan2.2_t2v_high_noise_14B_fp8_scaled.safetensors
+  destination: diffusion_models/wan2.2_t2v_high_noise_14B_fp8_scaled.safetensors
+  sha256: cad711ae211c8b23455ec68cd6a190a33a3d874234a77eb57266d73f8f0e6c9f
+  size: 14293923632
+  bundles:
+  - wan22-production
+  - wan22-community
+- repo: Comfy-Org/Wan-2.2
+  revision: 5df3a4a3ed0628002308022198249dbbbd045d09
+  file: split_files/diffusion_models/wan2.2_t2v_low_noise_14B_fp8_scaled.safetensors
+  destination: diffusion_models/wan2.2_t2v_low_noise_14B_fp8_scaled.safetensors
+  sha256: e71b96d7c82e638694c5e7fb98fac4bfb0e4ddc5fbbb4b1df40da8f0f1278a97
+  size: 14293923632
+  bundles:
+  - wan22-production
+  - wan22-community
+- repo: Comfy-Org/Wan-2.2
+  revision: 5df3a4a3ed0628002308022198249dbbbd045d09
+  file: split_files/loras/wan2.2_i2v_lightx2v_4steps_lora_v1_high_noise.safetensors
+  destination: loras/wan2.2_i2v_lightx2v_4steps_lora_v1_high_noise.safetensors
+  sha256: d176c808d6fc461999b68e321efcb7501b20b8c3797523ed0df14f7d1deff11e
+  size: 1226977424
+  bundles:
+  - wan22-production
+- repo: Comfy-Org/Wan-2.2
+  revision: 5df3a4a3ed0628002308022198249dbbbd045d09
+  file: split_files/loras/wan2.2_i2v_lightx2v_4steps_lora_v1_low_noise.safetensors
+  destination: loras/wan2.2_i2v_lightx2v_4steps_lora_v1_low_noise.safetensors
+  sha256: 024f21de095bc8fad9809ded3e9e49a2e170dcf27075da8145ba7d60d8aab7f9
+  size: 1226977424
+  bundles:
+  - wan22-production
+- repo: Comfy-Org/Wan-2.2
+  revision: 5df3a4a3ed0628002308022198249dbbbd045d09
+  file: split_files/loras/wan2.2_t2v_lightx2v_4steps_lora_v1.1_high_noise.safetensors
+  destination: loras/wan2.2_t2v_lightx2v_4steps_lora_v1.1_high_noise.safetensors
+  sha256: 698321cb86bd30c4af06c9b84e656a1048c8cb54e06d50694536fb5de37fde41
+  size: 1226977424
+  bundles:
+  - wan22-production
+  - wan22-community
+- repo: Comfy-Org/Wan-2.2
+  revision: 5df3a4a3ed0628002308022198249dbbbd045d09
+  file: split_files/loras/wan2.2_t2v_lightx2v_4steps_lora_v1.1_low_noise.safetensors
+  destination: loras/wan2.2_t2v_lightx2v_4steps_lora_v1.1_low_noise.safetensors
+  sha256: ec95216e614b3c132c11bfb387b11feedf62163150ccc9068bca8a189771e75a
+  size: 1226977424
+  bundles:
+  - wan22-production
+  - wan22-community

@@ -31,6 +31,7 @@ import urllib.request
 from pathlib import Path
 
 import yaml
+from inventory import runtime_name, load_profile, cluster_models
 
 REPO = Path(__file__).resolve().parents[1]
 RELEASE = '0.11.2'
@@ -42,7 +43,7 @@ SAFE = re.compile(r'^[A-Za-z0-9_.-]+$')
 
 
 def configured_worker_catalog(profile, advertised):
-    if profile.get('role') != 'worker' or not advertised:
+    if runtime_name(profile) != 'llama-swap' or not advertised:
         return False
     standard = {alias for alias, spec in profile['models'].items() if spec.get('enabled', True)}
     return advertised == standard or any(mode['runtime'] == 'llm' and set(mode['models']) == advertised
@@ -69,14 +70,14 @@ def gateway_routes(config, profiles):
             fail('Route URL must end in /v1: ' + node)
         if not SAFE.fullmatch(node):
             fail('Invalid node name: ' + node)
-        profile = config if node == config['node'] else yaml.safe_load((profiles / (node + '.yaml')).read_text())
-        if profile['role'] == 'worker':
+        profile = config if node == config['node'] else load_profile(profiles / (node + '.yaml'))
+        if runtime_name(profile) == 'llama-swap':
             models = {a: {'model': a} for a, m in profile['models'].items() if m.get('enabled', True)}
             overlays = config.get('catalog_overlays', [])
             if not isinstance(overlays, list) or set(overlays) - {'abliterated'}:
                 fail('Unknown optional language catalog overlay')
             for overlay in overlays:
-                extra = yaml.safe_load((profiles / 'profiles' / (overlay + '.yaml')).read_text())
+                extra = cluster_models(profiles)[overlay]
                 for name in extra['models']:
                     alias = node + '/' + name
                     selected = any(alias in mode['models'] for mode in profile.get('modes', {}).values())
@@ -87,7 +88,7 @@ def gateway_routes(config, profiles):
                     models[alias] = {'model': alias}
         elif profile['role'] == 'gateway':
             models = config.get('local_models', {})
-        elif profile['role'] == 'edge':
+        elif runtime_name(profile) in ('ollama', 'geniex'):
             models = {a: {'model': m['id']} for a, m in profile['edge_models'].items() if m.get('enabled', True)}
             if not models:
                 fail('Enabled edge node requires explicit model IDs: ' + node)
@@ -96,7 +97,7 @@ def gateway_routes(config, profiles):
         for alias, model in models.items():
             if not valid_alias(alias, node):
                 fail('Invalid server-qualified route: ' + alias)
-            routes[alias] = dict(model, url=url, node=node, external=profile['role'] != 'worker')
+            routes[alias] = dict(model, url=url, node=node, external=runtime_name(profile) != 'llama-swap')
     for alias, target in config.get('aliases', {}).items():
         if not SAFE.fullmatch(alias) or target not in routes or alias in routes:
             fail('Invalid optional alias: ' + alias)
@@ -309,6 +310,16 @@ def model_id(spec):
 def model_sources(spec, store):
     """Return exact file names, sizes, hashes, URLs and local reuse candidates."""
     src = spec['source']
+    rows = pinned_ggufs(src, store)
+    if 'projector' in src:
+        extra = pinned_ggufs(src['projector'], store)
+        if len(extra) != 1 or 'mmproj' not in extra[0][0].lower() or any('mmproj' in r[0].lower() for r in rows):
+            fail('Expected one separately pinned mmproj GGUF.')
+        rows.extend(extra)
+    return rows
+
+
+def pinned_ggufs(src, store):
     if 'ollama' in src:
         fail('Worker models require pinned upstream Hugging Face GGUFs; raw Ollama layers are unsupported.')
     repo, rev = src['repo'], src['revision']
@@ -351,6 +362,8 @@ class Cluster:
         self.v = yaml.safe_load((REPO / 'config/versions.yaml').read_text())
         self.root = Path.home() / 'inference'
         self.role = self.c['role']
+        self.uses_llama_swap = runtime_name(self.c) == 'llama-swap'
+        self.uses_native_api = runtime_name(self.c) in ('ollama', 'geniex')
         self.cfg = self.root / 'config'
         self.cache = self.root / 'cache'
         self.models = self.root / 'models'
@@ -371,19 +384,19 @@ class Cluster:
             from inventory import profiles, routes_for
             self.c['nodes'] = routes_for(self.c, profiles())
             self.c['routes'] = gateway_routes(self.c, REPO / 'config')
-        if self.role == 'worker' and self.backend not in ('vulkan', 'cuda', 'cuda-native', 'rocm', 'sycl'):
+        if self.uses_llama_swap and self.backend not in ('vulkan', 'cuda', 'cuda-native', 'rocm', 'sycl'):
             fail('Unsupported backend: ' + self.backend)
-        if self.role == 'worker' and self.backend not in self.c['hardware']['backends']:
+        if self.uses_llama_swap and self.backend not in self.c['hardware']['backends']:
             fail('Backend not supported by this node profile.')
-        if self.role == 'worker':
+        if self.uses_llama_swap:
             model_groups(self.desired, self.c.get('resident_groups', []))
             for spec in self.desired.values():
                 slot_count(spec); flash_mode(spec.get('flash_attention', 'auto'))
-        if self.role == 'worker' and not self.desired:
+        if self.uses_llama_swap and not self.desired:
             fail('Enable at least one worker model.')
         self.gateway_tailnet = self.role == 'gateway' and self.c.get('bind') == 'tailnet'
         self.public_endpoint = None
-        if self.role != 'edge':
+        if not self.uses_native_api:
             if self.c['bind'] == 'tailnet':
                 ip = 'tailnet'
                 if not getattr(args, 'dry_run', False):
@@ -467,10 +480,10 @@ class Cluster:
             fail('Mac Mini profile requires macOS.')
         if self.role != 'gateway' and platform.system() != 'Linux':
             fail('This profile requires Linux.')
-        if self.role == 'worker' and platform.machine() != 'x86_64':
+        if self.uses_llama_swap and platform.machine() != 'x86_64':
             fail('This worker profile requires x86_64.')
         # Guard against running a hardware profile on the wrong workstation.
-        if self.role == 'worker':
+        if self.uses_llama_swap:
             from inventory import check_gpu
             check_gpu(self.c['hardware'])
 
@@ -516,7 +529,7 @@ class Cluster:
         say(f'{self.a.node}: {self.role}; {self.endpoint}; root={self.root}')
         if self.public_endpoint:
             say('Tailnet exposure: ' + self.public_endpoint + '/v1 via Tailscale Serve')
-        if self.role == 'worker':
+        if self.uses_llama_swap:
             say(f'Runtime: {self.v["llama_cpp"]} {self.backend}; llama-swap {self.v["llama_swap"]}')
             for alias, m in self.desired.items():
                 folder = self.models / model_id(m)
@@ -539,7 +552,7 @@ class Cluster:
                 say('  REMOVE legacy directory: ' + item)
             for item in self.c.get('legacy_cleanup', {}).get('services', []):
                 say('  RETIRE legacy service: ' + item)
-            if self.role in ('gateway', 'edge'):
+            if not self.uses_llama_swap:
                 say('  Remove unused native model tags as configured in YAML.')
         say('No partition, boot, driver or unrelated application changes.')
 
@@ -685,6 +698,9 @@ class Cluster:
         if not folder.exists():
             folder.mkdir()
             atomic(folder / MARK, 'local-ai-cluster\n')
+        # A newly added projector can reuse the exact text weights from an earlier install.
+        base_source = {k: v for k, v in spec['source'].items() if k != 'projector'}
+        previous = self.models / model_id({'source': base_source}) if 'projector' in spec['source'] else None
         records = []
         for filename, size, digest, url, candidates in sources:
             dest = folder / filename
@@ -696,6 +712,8 @@ class Cluster:
                 if dest.exists():
                     if not dest.is_file(): fail('Unexpected managed weight path: ' + str(dest))
                     say('REMOVE incompatible or corrupt weight ' + str(dest)); dest.unlink()
+                if previous is not None and owned(previous):
+                    candidates = [previous / filename, *candidates]
                 for source in candidates:
                     try:
                         if source.is_symlink() or not source.is_file() or source.stat().st_size != size or sha(source) != digest:
@@ -800,7 +818,7 @@ class Cluster:
         return Path('/Library/LaunchDaemons/' + LABEL + '.plist') if self.role == 'gateway' else Path('/etc/systemd/system/' + SERVICE)
 
     def service_active(self):
-        if self.role == 'edge':
+        if self.uses_native_api:
             return False
         if self.role == 'gateway':
             return self.gateway_loaded()
@@ -811,7 +829,7 @@ class Cluster:
         return bool(name and run('systemctl', 'show', '-p', 'LoadState', '--value', name, check=False, capture=True).stdout.strip() == 'loaded')
 
     def legacy_active(self):
-        if self.role != 'worker': return False
+        if not self.uses_llama_swap: return False
         units = self.c.get('legacy_cleanup', {}).get('services', [])
         return any(run('systemctl','is-active','--quiet',unit,check=False,capture=True).returncode == 0 for unit in units)
 
@@ -822,7 +840,7 @@ class Cluster:
         return expected
 
     def migration_pending(self):
-        return self.role != 'edge' and (not (self.cfg / 'seed-complete.json').is_file() or self.legacy_active())
+        return not self.uses_native_api and (not (self.cfg / 'seed-complete.json').is_file() or self.legacy_active())
 
     @contextlib.contextmanager
     def isolated_gpu(self):
@@ -904,7 +922,7 @@ class Cluster:
             say('Could not save gateway diagnostics: ' + str(e))
 
     def stop(self):
-        if self.role == 'edge':
+        if self.uses_native_api:
             fail('Edge service is vendor-managed; no stop action.')
         self.service_owned()
         if self.role == 'gateway':
@@ -947,13 +965,13 @@ class Cluster:
                 run('sudo', 'install', '-o', 'root', '-g', 'wheel', '-m', '0644', p, self.service_path())
             else:
                 run('sudo', 'install', '-m', '0644', p, self.service_path())
-        if self.role == 'worker':
+        if self.uses_llama_swap:
             run('sudo', 'systemctl', 'daemon-reload')
 
     def start(self):
         self.host_check()
         self.service_owned()
-        if self.role == 'edge':
+        if self.uses_native_api:
             fail('Edge service is vendor-managed.')
         if not self.service_path().exists() or not self.native.exists() or not self.active.exists():
             fail('Run --install first.')
@@ -1017,14 +1035,14 @@ class Cluster:
             config, active = self.render_worker()
         native_text = yaml.safe_dump(config, sort_keys=False)
         state_text = json.dumps({'service_schema': 11, 'models': active, 'backend': self.backend,
-                                 'endpoint': self.endpoint, 'runtimes': [self.runtime.name, self.swap.name] if self.role == 'worker' else [self.venv.name]}, indent=2)
+                                 'endpoint': self.endpoint, 'runtimes': [self.runtime.name, self.swap.name] if self.uses_llama_swap else [self.venv.name]}, indent=2)
         since = datetime.datetime.now().strftime('%Y-%m-%d %H:%M:%S.%f')
         try:
             if self.service_active(): self.stop()
             self.native.with_suffix('.previous.yaml').unlink(missing_ok=True)
             atomic(self.native, native_text); atomic(self.active, state_text)
             self.install_service(); self.start()
-            if self.role == 'worker':
+            if self.uses_llama_swap:
                 if getattr(self.a, 'action', None) != 'install':
                     self.smoke_all()
             else:
@@ -1036,7 +1054,7 @@ class Cluster:
             else: self.save_failure_log(since, error)
             # Do not leave a failed replacement serving misleading model lists.
             with contextlib.suppress(Exception): self.stop()
-            if self.role == 'worker':
+            if self.uses_llama_swap:
                 with contextlib.suppress(Exception): run('sudo','systemctl','disable',SERVICE)
             raise
 
@@ -1068,7 +1086,7 @@ class Cluster:
                 self.wait_ready()
                 say('PASS gateway API')
             return
-        if self.role == 'edge':
+        if self.uses_native_api:
             alias, spec = next((a, m) for a, m in self.c['edge_models'].items() if m.get('enabled', True))
             model, key = spec['id'], None
         else:
@@ -1110,7 +1128,7 @@ class Cluster:
                     skipped.append(alias)
                     continue
                 if route['model'] not in ids:
-                    profile = yaml.safe_load((REPO / 'config' / (route['node'] + '.yaml')).read_text())
+                    profile = load_profile(REPO / 'config' / (route['node'] + '.yaml'))
                     if not old and configured_worker_catalog(profile, ids):
                         say('Inactive catalog: ' + alias)
                         continue
@@ -1136,7 +1154,7 @@ class Cluster:
         self.require_single_profile()
         self.host_check()
         self.check_layout()
-        if self.role != 'worker':
+        if not self.uses_llama_swap:
             say('No managed GGUF models on this node. External model stores untouched.')
             return
         old = self.obsolete()
@@ -1203,7 +1221,7 @@ class Cluster:
 
     def save_failure_log(self, since, error):
         """Collect bounded model startup/service diagnostics on failure."""
-        if self.role != 'worker':
+        if not self.uses_llama_swap:
             return
         try:
             folder = self.root / 'benchmarks'
@@ -1237,19 +1255,19 @@ class Cluster:
     def smoke_all(self):
         old = self.a.model
         try:
-            for alias in self.desired if self.role == 'worker' else self.c['routes']:
+            for alias in self.desired if self.uses_llama_swap else self.c['routes']:
                 self.a.model = alias
-                if self.role == 'worker':
+                if self.uses_llama_swap:
                     # A warm model won't emit a new load log. Restart before each smoke test.
                     self.stop()
                     # Clear only the managed alias-specific log, after stopping its writer.
                     atomic(self.model_log(alias), '', mode=0o600)
                 since = datetime.datetime.now().strftime('%Y-%m-%d %H:%M:%S.%f')
-                if self.role == 'worker':
+                if self.uses_llama_swap:
                     self.start()
                 try:
                     self.validate()
-                    if self.role == 'worker':
+                    if self.uses_llama_swap:
                         self.check_gpu_offload(since, alias)
                 except BaseException as e:
                     say('Validation failed for ' + alias + ': ' + str(e))
@@ -1265,16 +1283,16 @@ class Cluster:
         self.require_single_profile()
         self.host_check()
         self.check_layout()
-        if self.role == 'edge':
+        if self.uses_native_api:
             fail('Edge vendor stack is not reset by this project.')
         self.service_owned()
         confirm('Stop and remove managed runtime/service' + (' and managed GGUF weights?' if purge else ' (preserve weights and cache)?'), self.a.yes)
         self.stop()
         if self.service_path().exists():
-            if self.role == 'worker':
+            if self.uses_llama_swap:
                 run('sudo', 'systemctl', 'disable', SERVICE, check=False)
             run('sudo', 'rm', '--', self.service_path())
-            if self.role == 'worker':
+            if self.uses_llama_swap:
                 run('sudo', 'systemctl', 'daemon-reload')
         for p in self.bin.glob('*'):
             if owned(p):
@@ -1305,7 +1323,7 @@ class Cluster:
             if shutil.which(tool): run(tool, *flags, check=False)
         if shutil.disk_usage(Path.home()).free < self.c.get('reserve_gib',15)*2**30:
             say('WARNING: low disk capacity')
-        if self.role == 'worker':
+        if self.uses_llama_swap:
             if Path('/boot').exists():
                 run('df', '-h', '/boot', check=False)
             run('systemctl', 'status', SERVICE, '--no-pager', check=False)
@@ -1325,8 +1343,8 @@ class Cluster:
                     continue
                 try:
                     expected = {r['model'] for r in self.c['routes'].values() if r['node'] == node}
-                    node_cfg = self.c if node == self.a.node else yaml.safe_load((REPO / 'config' / (node + '.yaml')).read_text())
-                    data = api(profile['url'].rstrip('/') + '/models', self.key('worker') if node_cfg['role'] == 'worker' else None, timeout=3)
+                    node_cfg = self.c if node == self.a.node else load_profile(REPO / 'config' / (node + '.yaml'))
+                    data = api(profile['url'].rstrip('/') + '/models', self.key('worker') if runtime_name(node_cfg) == 'llama-swap' else None, timeout=3)
                     advertised = {m['id'] for m in data['data']}
                     status = f'API reachable; advertised={sorted(advertised)}; missing={sorted(expected-advertised)}; extra/unrouted={sorted(advertised-expected)}'
                     if expected - advertised and not configured_worker_catalog(node_cfg, advertised):
@@ -1345,7 +1363,7 @@ class Cluster:
         key = self.key('gateway' if self.role == 'gateway' else 'worker')
         data = api(self.endpoint + '/v1/models', key)
         ids = {m['id'] for m in data.get('data', [])}
-        expected = set(self.desired if self.role == 'worker' else self.c['routes'])
+        expected = set(self.desired if self.uses_llama_swap else self.c['routes'])
         say('Advertised models: ' + ', '.join(sorted(ids)))
         if not expected.issubset(ids):
             fail('Missing advertised models: ' + str(expected - ids))
@@ -1360,12 +1378,12 @@ class Cluster:
                 fail(f'{alias}: invalid embedding response.')
             say(f'PASS {alias}: embedding dimensions={len(vector)}')
         else:
-            result = api(self.endpoint + '/v1/chat/completions', key, {'model': alias, 'messages': [{'role': 'user', 'content': 'Reply with one word: READY.'}], 'max_tokens': 4096, 'stream': False, **(self.desired[alias].get('test_request', {}) if self.role == 'worker' else {})}, 600)
+            result = api(self.endpoint + '/v1/chat/completions', key, {'model': alias, 'messages': [{'role': 'user', 'content': 'Reply with one word: READY.'}], 'max_tokens': 4096, 'stream': False, **(self.desired[alias].get('test_request', {}) if self.uses_llama_swap else {})}, 600)
             text = (result.get('choices') or [{}])[0].get('message', {}).get('content')
             if not isinstance(text, str) or not text.strip() or 'ready' not in text.lower():
                 fail(f'{alias}: missing expected completion.')
             say(f'PASS {alias}: completion; usage={result.get("usage")}')
-            if self.role == 'worker' and self.desired[alias].get('tool_test'):
+            if self.uses_llama_swap and self.desired[alias].get('tool_test'):
                 self.validate_tool(alias, key)
 
     def validate_tool(self, alias, key):
@@ -1395,7 +1413,7 @@ class Cluster:
             self.validate_one(alias)
 
     def benchmark(self):
-        if self.role != 'worker' or self.a.model not in self.desired:
+        if not self.uses_llama_swap or self.a.model not in self.desired:
             fail('Use --benchmark --model ALIAS on a primary worker.')
         self.host_check()
         confirm('Stage benchmark runtime/model if missing and temporarily pause inference?', self.a.yes)
@@ -1459,7 +1477,7 @@ def main():
             fail('Python lacks safe tar extraction; upgrade Python or use uv Python 3.12.')
         c = Cluster(a)
         if a.dry_run:
-            if a.action == 'install' and c.role == 'worker':
+            if a.action == 'install' and c.uses_llama_swap:
                 from modes import setup_worker
                 if not (c.cfg / 'seed-complete.json').is_file():
                     c.plan()
@@ -1471,14 +1489,14 @@ def main():
         if (c.cfg / 'modes-enabled.json').exists() and a.action not in ('install', 'init-keys', 'health', 'liveness', 'validate', 'apply-routes'):
             c.require_single_profile()
         if a.action == 'liveness':
-            if c.role == 'worker' and (c.cfg / 'media-install.json').is_file() and not c.service_active():
+            if c.uses_llama_swap and (c.cfg / 'media-install.json').is_file() and not c.service_active():
                 from modes import media_ready
                 media_ready(a.node)
                 say('PASS media runtime')
             else:
                 c.liveness()
             return
-        if c.role == 'edge' and a.action in ('health', 'validate'):
+        if c.uses_native_api and a.action in ('health', 'validate'):
             from edge import Edge
             Edge(c).dispatch()
             return
@@ -1495,14 +1513,14 @@ def main():
                 fail('Another deployment action is already running on this node.')
             if a.action == 'apply-routes':
                 c.apply_routes()
-            elif c.role == 'edge':
+            elif c.uses_native_api:
                 from edge import Edge
                 Edge(c).dispatch()
             elif a.action == 'init-keys':
                 c.init_keys()
             elif a.action in ('migrate','seed'):
                 c.reconcile()
-            elif a.action == 'install' and c.role == 'worker':
+            elif a.action == 'install' and c.uses_llama_swap:
                 from modes import setup_worker
                 setup_worker(c)
             elif a.action == 'install' and c.role == 'gateway':

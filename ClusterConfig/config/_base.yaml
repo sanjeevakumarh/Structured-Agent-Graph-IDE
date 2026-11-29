@@ -42,15 +42,3 @@ base: &base
   legacy_service: placeholder.service
   migration_hostnames: []   # empty = any matching hardware
   reserve_gib: 15
-
-  # ----------------------------------------------------------------
-  # Mode anchors – the four mode families used by the cluster.
-  # Nodes can reference these anchors directly if they need to tweak.
-  # ----------------------------------------------------------------
-  modes:
-    general: &general {}
-    general_abliterated: &general_abliterated {}
-    video: &video {}
-    video_abliterated: &video_abliterated {}
-
-# End of _base.yaml

@@ -34,7 +34,7 @@ class SafetyTests(unittest.TestCase):
             self.args.node = node
             c = m.Cluster(self.args)
             c.key = lambda _: 'test'
-            if c.role == 'worker':
+            if c.uses_llama_swap:
                 c.native.write_text(m.yaml.safe_dump({'models': c.desired}))
             with self.subTest(node=node), patch.object(m, 'api', return_value={
                     'choices': [{'message': {'content': 'hi'}}], 'data': [{'embedding': [1.0]}]}) as api:
@@ -66,7 +66,7 @@ class SafetyTests(unittest.TestCase):
     def test_optional_gateway_overlay_does_not_replace_standard(self):
         import copy
         import yaml
-        config = yaml.safe_load((m.REPO / f'config/{fixtures.GATEWAY}.yaml').read_text())
+        config = m.load_profile(m.REPO / f'config/{fixtures.GATEWAY}.yaml')
         config['catalog_overlays'] = []
         baseline = m.gateway_routes(config, m.REPO / 'config')
         extra = copy.deepcopy(config)

@@ -83,7 +83,7 @@ class ModesTests(unittest.TestCase):
                 service.touch()
                 receipt = cfg / 'active.json'
                 receipt.touch()
-                c = types.SimpleNamespace(role='worker', native=native, active=receipt,
+                c = types.SimpleNamespace(role='node', uses_llama_swap=True, native=native, active=receipt,
                     desired={'one': {}, 'two': {}}, c={'modes': {'video': {'models': selection}}},
                     endpoint='http://worker', key=lambda _: 'key', stop=Mock(), wait_ready=Mock(),
                     service_path=lambda: service, service_owned=Mock())
@@ -118,7 +118,7 @@ class ModesTests(unittest.TestCase):
                 c.service_path.return_value = cfg / 'unit'
                 for path in (c.native, c.service_path(), cfg / 'seed-complete.json', cfg / 'worker.key'):
                     path.touch()
-                with patch.object(m, 'ROOT', cfg), patch.object(m, 'prepare_gpu_probe'), patch.object(m, 'active', side_effect=[True, False, False, False]), patch.object(m, 'idle'), patch.object(m, 'gpu_free'), patch.object(m, 'run') as run, patch.object(m, 'provision_catalog') as provision, patch.object(m, 'validate_catalog') as validation, patch.object(m, 'provision_media') as media, patch.object(m, 'verify_media'), patch.object(m, 'media_ready') as ready, patch.object(m, 'download_media') as bundles:
+                with patch.object(m, 'ROOT', cfg), patch.object(m, 'prepare_gpu_probe'), patch.object(m, 'active', side_effect=[True, False, False, False]), patch.object(m, 'idle'), patch.object(m, 'gpu_free'), patch.object(m, 'run') as run, patch.object(m, 'provision_catalog') as provision, patch.object(m, 'validate_catalog') as validation, patch.object(m, 'media_uv', return_value='managed-uv') as resolve_uv, patch.object(m, 'provision_media') as media, patch.object(m, 'verify_media'), patch.object(m, 'media_ready') as ready, patch.object(m, 'download_media') as bundles:
                     m.setup_worker(c)
                     c.reconcile.assert_not_called()
                     self.assertEqual([call.args[1] for call in provision.call_args_list], ['standard', 'abliterated'])
@@ -127,8 +127,21 @@ class ModesTests(unittest.TestCase):
                     self.assertEqual(run.call_args.args, ('sudo', 'systemctl', 'start', m.LLM))
                     expected = {bundle for mode in c.c['modes'].values() for bundle in mode.get('bundles', [])}
                     self.assertEqual({call.args[0] for call in bundles.call_args_list}, expected)
+                    self.assertEqual(resolve_uv.call_count, bool(expected))
+                    if expected:
+                        media.assert_called_once_with(node, c.c['media_storage'], 'managed-uv')
                     self.assertEqual(media.call_count, bool(expected))
                     self.assertEqual(ready.call_count, bool(expected))
+
+    def test_missing_media_uv_uses_verified_release(self):
+        import yaml
+        c = Mock(bin=Path('bin'), v=yaml.safe_load((m.REPO / 'config/versions.yaml').read_bytes()))
+        pin = c.v['media_uv']
+        with patch.object(m.shutil, 'which', return_value=None), patch.object(m, 'run') as run:
+            self.assertEqual(m.media_uv(c), c.install_archive.return_value)
+            c.asset.assert_called_once_with('astral-sh/uv', pin['version'], pin['file'], pin['sha256'], pin['size'])
+            c.install_archive.assert_called_once_with(c.bin / ('uv-' + pin['version']), [c.asset.return_value], 'uv')
+            run.assert_called_once_with(c.install_archive.return_value, '--version')
 
     def test_idle_empty(self):
         with patch.object(m, 'http', side_effect=[{'running': []}, {'queue_running': [], 'queue_pending': []}]):
@@ -223,7 +236,7 @@ class ModesTests(unittest.TestCase):
             root = Path(tmp)
             (root / 'config').mkdir()
             (root / 'config/modes-enabled.json').write_text('{}')
-            c = types.SimpleNamespace(role='worker', endpoint='http://worker', key=lambda _: 'key', stop=Mock())
+            c = types.SimpleNamespace(role='node', uses_llama_swap=True, endpoint='http://worker', key=lambda _: 'key', stop=Mock())
             fake = types.SimpleNamespace(Cluster=lambda _: c, atomic=Mock())
             with patch.dict(sys.modules, {'manage': fake}), patch.object(m, 'ROOT', root), patch.object(m, 'active', side_effect=[True, False]), patch.object(m, 'idle', side_effect=RuntimeError('busy')), patch.object(m, 'run') as run:
                 with self.assertRaisesRegex(RuntimeError, 'busy'):
@@ -238,12 +251,14 @@ class ModesTests(unittest.TestCase):
 
     def test_four_profiles_resolve_every_selected_model(self):
         import yaml
-        shared = yaml.safe_load((m.REPO / 'config/profiles/abliterated.yaml').read_text())['models']
+        shared = m.cluster_models()['abliterated']['models']
         media = m.manifest()['models']
-        for node in (n for n, spec in fixtures.NODES.items() if spec['role'] == 'worker'):
-            profile = yaml.safe_load((m.REPO / 'config' / (node + '.yaml')).read_text())
-            self.assertEqual(set(profile['modes']), {'general', 'general-abliterated', 'video', 'video-abliterated'})
-            for mode in profile['modes'].values():
+        for node in (n for n, spec in fixtures.NODES.items() if spec.get('runtime') == 'llama-swap'):
+            profile = fixtures.NODES[node]
+            self.assertEqual(set(profile['modes']), set(m.cluster_models()['modes']))
+            self.assertEqual(len(profile['modes']), 4)
+            for name, mode in profile['modes'].items():
+                self.assertEqual(mode['runtime'], 'comfyui' if name.startswith('video') else 'llm')
                 if mode['runtime'] == 'comfyui':
                     self.assertEqual(set(mode['models']), {i['destination'] for i in media
                                      if set(mode['bundles']).intersection(i['bundles'])})
@@ -252,6 +267,21 @@ class ModesTests(unittest.TestCase):
                     if mode['catalog'] == 'abliterated':
                         available.update(node + '/' + name for name in shared)
                     self.assertTrue(mode['models'] and set(mode['models']) <= available)
+
+    def test_reassign_standard_checkpoint_by_editing_only_mode_map(self):
+        from inventory import model_settings
+        catalog = m.cluster_models()
+        mapping = catalog['modes']['general']['nodes']
+        checkpoint = mapping[fixtures.CUDA][0]
+        mapping[fixtures.AMD] = checkpoint
+        profile = {'node': fixtures.AMD, 'runtime': 'llama-swap'}
+        model_settings(profile, catalog)
+        alias = fixtures.AMD + '/' + checkpoint
+        self.assertEqual(profile['modes']['general']['models'], [alias])
+        self.assertEqual(profile['models'][alias], catalog['models'][checkpoint])
+        mapping[fixtures.AMD] = 'missing-checkpoint'
+        with self.assertRaisesRegex(ValueError, 'unknown or disabled'):
+            model_settings(profile, catalog)
 
     def test_manifest_pins_and_paths(self):
         spec = m.manifest()

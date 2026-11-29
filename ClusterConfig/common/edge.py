@@ -412,7 +412,7 @@ class Edge:
         from calibrate import meminfo, prompt_messages
         import yaml
         from manage import REPO
-        profile = REPO/'config'/f'{self.a.node}.yaml'
+        profile = REPO/'config/cluster-models.yaml'
         original = profile.read_text()
         cfg=self.spec['calibration']; rows=[]
         confirm('Calibration runs long prompts and may interrupt other inference. Continue?', self.a.yes)

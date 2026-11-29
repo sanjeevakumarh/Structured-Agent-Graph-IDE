@@ -18,12 +18,12 @@ REPO = Path(__file__).resolve().parents[1]
 ROOT = Path.home() / 'inference'
 LLM = 'local-ai-inference.service'
 MEDIA = 'local-ai-media.service'
-from inventory import profiles, gateway, members
+from inventory import profiles, gateway, members, cluster_models
 
 
 def media_backend(node):
     backend = profiles()[node].get('media_backend')
-    require(backend in ('cuda', 'xpu'), 'No supported media backend configured for ' + node)
+    require(backend in ('cuda', 'xpu', 'rocm'), 'No supported media backend configured for ' + node)
     return backend
 
 
@@ -96,7 +96,7 @@ def prepare_gpu_probe():
 
 
 def gpu_free():
-    devices = sorted(set(glob.glob('/dev/nvidia[0-9]*') + glob.glob('/dev/dri/renderD*')))
+    devices = sorted(set(glob.glob('/dev/nvidia[0-9]*') + glob.glob('/dev/dri/renderD*') + glob.glob('/dev/kfd')))
     require(devices, 'No GPU device files; cannot establish exclusive ownership')
     result = sudo_probe('fuser', *devices)
     if result.returncode == 0 and result.stdout.strip():
@@ -148,7 +148,8 @@ def interlock():
 
 def manifest():
     import yaml
-    return yaml.safe_load((REPO / 'config/profiles/media.yaml').read_text())
+    runtime = yaml.safe_load((REPO / 'config/profiles/media.yaml').read_text())
+    return dict(runtime, models=cluster_models()['media_models'])
 
 
 def enabled():
@@ -157,7 +158,7 @@ def enabled():
 
 def catalog_models(c):
     import yaml
-    shared = yaml.safe_load((REPO / 'config/profiles/abliterated.yaml').read_text())['models']
+    shared = cluster_models()['abliterated']['models']
     node = c.c['node']
     available = {**c.desired, **{node + '/' + name: spec for name, spec in shared.items()}}
     return {alias: available[alias] for mode in c.c['modes'].values()
@@ -169,7 +170,7 @@ def provision_catalog(node, catalog):
     from manage import Cluster, atomic
     args = argparse.Namespace(node=node, backend=None, dry_run=False)
     c = Cluster(args)
-    require(c.role == 'worker', 'Language catalogs are provisioned on workers')
+    require(c.uses_llama_swap, 'Language catalogs are provisioned on workers')
     c.service_owned()
     enabled()  # Block legacy seed/prune before the first profile download.
     dest = ROOT / 'config/catalogs'
@@ -187,7 +188,17 @@ def provision_catalog(node, catalog):
     print('Catalog staged; no services started. Validate compatibility and model quality separately.')
 
 
-def provision_media(node, storage):
+def media_uv(c):
+    binary = shutil.which('uv')
+    if binary is None:
+        pin = c.v['media_uv']
+        archive = c.asset('astral-sh/uv', pin['version'], pin['file'], pin['sha256'], pin['size'])
+        binary = c.install_archive(c.bin / ('uv-' + pin['version']), [archive], 'uv')
+    run(binary, '--version')
+    return binary
+
+
+def provision_media(node, storage, uv):
     backend = media_backend(node)
     require(storage, '--storage is required for provision-media')
     base = private_path(storage)
@@ -209,15 +220,19 @@ def provision_media(node, storage):
     else:
         marker.write_text(owner)
     if not (env / 'bin/python').is_file():
-        run('uv', 'venv', '--python', spec['python'], env)
+        run(uv, 'venv', '--python', spec['python'], env)
     constraints = base / 'constraints.txt'
     constraints.write_text('\n'.join(k + '==' + v for k, v in spec['pytorch'].items()) + '\n')
-    index = spec['indexes'][backend]
-    run('uv', 'pip', 'install', '--python', env / 'bin/python', '--index-url', index,
-        *[k + '==' + v for k, v in spec['pytorch'].items()])
-    run('uv', 'pip', 'install', '--python', env / 'bin/python', '-c', constraints, '-r', runtime / 'requirements.txt')
-    run('uv', 'pip', 'check', '--python', env / 'bin/python')
-    (base / 'installed-packages.txt').write_text(run('uv', 'pip', 'freeze', '--python', env / 'bin/python').stdout)
+    if backend == 'rocm':
+        packages = spec['rocm_wheels']
+        constraints.write_text('\n'.join(url.split('/')[-1].split('-cp')[0].replace('%2B', '+').replace('-', '==', 1)
+                                         for url in packages) + '\n')
+    else:
+        packages = ['--index-url', spec['indexes'][backend], *constraints.read_text().splitlines()]
+    run(uv, 'pip', 'install', '--python', env / 'bin/python', *packages)
+    run(uv, 'pip', 'install', '--python', env / 'bin/python', '-c', constraints, '-r', runtime / 'requirements.txt')
+    run(uv, 'pip', 'check', '--python', env / 'bin/python')
+    (base / 'installed-packages.txt').write_text(run(uv, 'pip', 'freeze', '--python', env / 'bin/python').stdout)
     for name in ('input', 'output', 'temp', 'user', 'models', 'cache'):
         (base / name).mkdir(exist_ok=True, mode=0o700)
     # Model downloads are a separate explicit operation, after runtime smoke tests.
@@ -232,7 +247,8 @@ def provision_media(node, storage):
     unit += 'ExecStart=/usr/bin/flock --no-fork -n ' + unit_quote(ROOT / '.accelerator.lock') + ' ' + ' '.join(map(unit_quote, command)) + '\n'
     unit += 'EnvironmentFile=' + unit_quote(ROOT / 'config/media.env') + '\n'
     from manage import atomic
-    atomic(ROOT / 'config/media.env', 'MEDIA_MODELS=' + unit_quote(base / 'models') + '\n')
+    if not (ROOT / 'config/media.env').exists():
+        atomic(ROOT / 'config/media.env', 'MEDIA_MODELS=' + unit_quote(base / 'models') + '\n')
     unit += 'Environment="HF_HUB_OFFLINE=1" "TRANSFORMERS_OFFLINE=1" "HF_HUB_DISABLE_TELEMETRY=1"\n'
     unit += 'Environment="XDG_CACHE_HOME=' + str(base / 'cache') + '"\n'
     unit += 'NoNewPrivileges=true\nPrivateTmp=true\nProtectSystem=strict\nReadWritePaths=' + unit_quote(base) + ' ' + unit_quote(ROOT) + '\n'
@@ -253,9 +269,11 @@ def verify_media(node):
     require(not active(LLM) and not active(MEDIA), 'Stop idle services before accelerator validation')
     gpu_free()
     backend = media_backend(node)
-    code = ('import torch; assert torch.' + backend + '.is_available(); '
-            'x=torch.ones((64,64),device="' + backend + '"); '
-            'assert (x@x).cpu()[0,0].item()==64; print(torch.' + backend + '.get_device_name(0))')
+    device = 'cuda' if backend == 'rocm' else backend
+    hip_check = 'assert torch.version.hip; ' if backend == 'rocm' else ''
+    code = ('import torch; ' + hip_check + 'assert torch.' + device + '.is_available(); '
+            'x=torch.ones((64,64),device="' + device + '"); '
+            'assert (x@x).cpu()[0,0].item()==64; print(torch.' + device + '.get_device_name(0))')
     python = Path(install['base']) / 'venv/bin/python'
     import fcntl
     with (ROOT / '.accelerator.lock').open('a') as owner:
@@ -273,7 +291,7 @@ def validate_catalog(node, catalog, quiesced):
     """Explicit inference test, isolated from daily switching; no downloads."""
     import yaml
     from manage import Cluster, atomic, api, offload_counts
-    require(profiles()[node]['role'] == 'worker' and quiesced, 'Worker validation requires stopped clients and --quiesced')
+    require(profiles()[node].get('runtime') == 'llama-swap' and quiesced, 'Worker validation requires stopped clients and --quiesced')
     require(not active(LLM) and not active(MEDIA), 'Switch off first; validation will not interrupt services')
     gpu_free()
     c = Cluster(argparse.Namespace(node=node, backend=None, dry_run=False, model=None))
@@ -301,8 +319,7 @@ def validate_catalog(node, catalog, quiesced):
         for alias in c.desired:
             counts = offload_counts(c.model_log(alias).read_text())
             require(counts and counts[0] == counts[1], 'Full GPU offload not demonstrated for ' + alias)
-            prompt = c.desired[alias].get('quality_prompt') or yaml.safe_load(
-                (REPO / 'config/profiles/abliterated.yaml').read_text())['quality_prompt']
+            prompt = c.desired[alias].get('quality_prompt') or cluster_models()['abliterated']['quality_prompt']
             outputs[alias] = api(c.endpoint + '/v1/chat/completions', c.key('worker'), {
                 'model': alias, 'messages': [{'role': 'user', 'content': prompt}],
                 'max_tokens': 1024, 'temperature': 0.2}, timeout=600)
@@ -341,30 +358,30 @@ def setup_worker(c):
         c.reconcile()
     require(c.native.is_file() and c.service_path().is_file(), 'Managed baseline installation is incomplete')
     c.service_owned()
+    install = c.cfg / 'media-install.json'
+    refresh = bundles and (not install.is_file() or read(install).get('manifest') != digest(REPO / 'config/profiles/media.yaml'))
+    uv = media_uv(c) if refresh else None
     llm, media = active(LLM), active(MEDIA)
     require(not (llm and media), 'Conflicting accelerator services')
     idle(llm, media, c.endpoint, c.key('worker'))
     previous = LLM if llm else MEDIA if media else None
     if previous:
         run('sudo', 'systemctl', 'stop', previous)
-    gpu_free()
     try:
+        gpu_free()
         for catalog in catalogs:
             provision_catalog(node, catalog)
         if bundles:
-            install = c.cfg / 'media-install.json'
-            if not install.is_file():
-                provision_media(node, c.c['media_storage'])
-            else:
+            if install.is_file():
                 receipt = read(install)
                 require(receipt['node'] == node and private_path(receipt['base']) == private_path(c.c['media_storage'])
                         and receipt['unit'] == digest(Path('/etc/systemd/system') / MEDIA),
                         'Installed media path or service differs from the node configuration')
+            if uv is not None:
+                provision_media(node, c.c['media_storage'], uv)
             verify_media(node)
             for bundle in bundles:
                 download_media(bundle)
-            if media_backend(node) == 'xpu':
-                check_xpu_review(node, digest(REPO / 'config/profiles/media.yaml'))
             run('sudo', 'systemctl', 'start', MEDIA)
             try:
                 media_ready(node)
@@ -404,14 +421,18 @@ def media_ready(node):
                 raise RuntimeError('ComfyUI readiness timed out')
             time.sleep(1)
             continue
-        require(any(d.get('type') == backend for d in stats.get('devices', [])),
+        device = 'cuda' if backend == 'rocm' else backend
+        require(any(d.get('type') == device for d in stats.get('devices', [])),
                 'ComfyUI did not select the configured accelerator')
         return
 
 
-def check_xpu_review(node, signature):
-    review = read(ROOT / 'config/media-xpu-reviewed.json')
+def check_xpu_review(node, signature, bundle):
+    path = ROOT / 'config/media-xpu-reviewed.json'
+    require(path.is_file(), 'XPU video activation requires a reviewed workflow receipt at ' + str(path))
+    review = read(path)
     require(review.get('manifest') == signature and review.get('node') == node
+            and review.get('bundles', {}).get(bundle) == bundle_hash(bundle)
             and review.get('checkpoint_pass') is True and review.get('workflow_pass') is True
             and review.get('quality_pass') is True and review.get('evidence'),
             'XPU requires checkpoint and workflow quality evidence')
@@ -445,7 +466,14 @@ def download_media(bundle):
         if not view.exists():
             view.symlink_to(target)
         require(view.resolve() == target.resolve(), 'Unexpected bundle link')
+    write(base / 'bundles' / bundle / '.verified.json', bundle_hash(bundle))
     print('Pinned media files verified. No workflow queued.')
+
+
+def bundle_hash(bundle):
+    assets = {m['destination']: m['sha256'] for m in manifest()['models'] if bundle in m['bundles']}
+    require(assets, 'Empty media bundle: ' + bundle)
+    return hashlib.sha256(json.dumps(assets, sort_keys=True).encode()).hexdigest()
 
 
 def switch(node, mode, catalog, quiesced, profile=None):
@@ -456,7 +484,7 @@ def switch(node, mode, catalog, quiesced, profile=None):
     if not staged and not standard:
         raise RuntimeError(f'{node}: run ./setup-{node}.sh on this worker to prepare its configured modes')
     c = Cluster(argparse.Namespace(node=node, backend=None, dry_run=False))
-    require(c.role == 'worker', 'Mac remains the LLM router; switch individual workers with --remote')
+    require(c.uses_llama_swap, 'Mac remains the LLM router; switch individual workers with --remote')
     llm, media = active(LLM), active(MEDIA)
     require(not (llm and media), 'Conflicting services active; inspect manually')
     if media:
@@ -499,10 +527,13 @@ def switch(node, mode, catalog, quiesced, profile=None):
             require(set(selected['models']) == weights.keys(), 'Mode models differ from selected media bundle')
             require(len(selected['bundles']) == 1, 'Select one media bundle per mode')
             view = Path(proof['base']) / 'bundles' / selected['bundles'][0]
+            require(read(view / '.verified.json') == bundle_hash(selected['bundles'][0]),
+                    'Selected media bundle changed; rerun node setup')
             for name, item in weights.items():
                 require((view / name).stat().st_size == item['size'], 'Provision media bundle first')
         if backend == 'xpu':
-            check_xpu_review(node, proof['manifest'])
+            require(selected, 'Select a reviewed XPU video profile')
+            check_xpu_review(node, proof['manifest'], selected['bundles'][0])
     if standard and llm and prepared == yaml.safe_load(c.native.read_bytes()):
         found = http(c.endpoint + '/v1/models', c.key('worker'))
         if set(prepared['models']) == {x['id'] for x in found['data']}:
@@ -569,7 +600,8 @@ def remote(args):
         command.append('--dry-run')
     if args.storage:
         command += ['--storage', args.storage]
-    command += ['--bundle', args.bundle]
+    if args.bundle:
+        command += ['--bundle', args.bundle]
     cmd = prefix + shlex.join(command)
     if args.dry_run:
         print('SSH (not executed): ' + ssh[-1] + ' ' + cmd)
@@ -611,7 +643,7 @@ def cluster(args, nodes):
             continue
         action = 'general' if args.profile else 'status'
         if args.dry_run:
-            if role == 'worker' and args.profile:
+            if nodes[node].get('runtime') == 'llama-swap' and args.profile:
                 selection = nodes[node]['modes'][args.profile]
                 print(f"{node}: {args.profile} | {selection['runtime']} | {', '.join(selection['models'])}")
             else:
@@ -638,11 +670,11 @@ def main():
     p.add_argument('--node', choices=nodes)
     p.add_argument('--roles', action='store_true', help='Include roles in inventory output')
     p.add_argument('--catalog', choices=['standard', 'abliterated'], default='standard')
-    p.add_argument('--profile', choices=['general', 'general-abliterated', 'video', 'video-abliterated'])
+    p.add_argument('--profile', choices=cluster_models()['modes'])
     p.add_argument('--remote', action='store_true', help='Use existing cluster.local.json SSH mappings; works on Mac or Windows')
     p.add_argument('--quiesced', action='store_true', help='Affirm all clients and tunnels have stopped submitting requests')
     p.add_argument('--storage', help='Dedicated private, non-synced directory outside repository')
-    p.add_argument('--bundle', choices=sorted({bundle for item in manifest()['models'] for bundle in item['bundles']}), default='starter')
+    p.add_argument('--bundle', choices=sorted({bundle for item in manifest()['models'] for bundle in item['bundles']}))
     p.add_argument('--dry-run', action='store_true')
     a = p.parse_args()
     if a.action == 'cluster':
@@ -659,7 +691,7 @@ def main():
     if not a.node:
         p.error('--node is required for this action')
     role = nodes[a.node]['role']
-    if role == 'edge':
+    if nodes[a.node].get('runtime') in ('ollama', 'geniex'):
         require(a.action == 'status' or a.profile, 'Choose a cluster mode or status for the edge runtime')
         profile = nodes[a.node]
         models = [m['id'] for m in profile['edge_models'].values() if m.get('enabled', True)]
@@ -671,8 +703,7 @@ def main():
             subprocess.run(['bash', str(REPO / 'common/setup.sh'), a.node, '--health'], check=True)
         return
     if a.profile:
-        import yaml
-        selection = yaml.safe_load((REPO / 'config' / (a.node + '.yaml')).read_text())['modes'][a.profile]
+        selection = nodes[a.node]['modes'][a.profile]
         a.action = {'llm': 'general', 'comfyui': 'video'}[selection['runtime']]
         a.catalog = selection.get('catalog', 'standard')
         print(a.node, a.profile, selection['runtime'], ', '.join(selection['models']), flush=True)
@@ -709,10 +740,13 @@ def main():
         elif a.action == 'validate-catalog':
             validate_catalog(a.node, a.catalog, a.quiesced)
         elif a.action == 'provision-media':
-            provision_media(a.node, a.storage)
+            from manage import Cluster
+            c = Cluster(argparse.Namespace(node=a.node, backend=None, dry_run=False))
+            provision_media(a.node, a.storage, media_uv(c))
         elif a.action == 'verify-media':
             verify_media(a.node)
         elif a.action == 'download-media':
+            require(a.bundle, 'Choose --bundle for download-media')
             download_media(a.bundle)
         else:
             switch(a.node, a.action, a.catalog, a.quiesced, a.profile)

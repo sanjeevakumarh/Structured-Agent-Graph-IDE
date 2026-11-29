@@ -22,8 +22,8 @@ class CalibrationTests(unittest.TestCase):
                     'min_host_free_gib': 6, 'min_gpu_free_mib': 1024}
 
     def test_route_identity_and_disabled_edges(self):
-        cfg = yaml.safe_load((m.REPO / f'config/{fixtures.GATEWAY}.yaml').read_text())
-        cfg['nodes'] = [n for n in cfg['nodes'] if fixtures.NODES[n]['role'] != 'edge']
+        cfg = m.load_profile(m.REPO / f'config/{fixtures.GATEWAY}.yaml')
+        cfg['nodes'] = [n for n in cfg['nodes'] if fixtures.NODES[n].get('runtime') not in ('ollama', 'geniex')]
         routes = m.gateway_routes(cfg, m.REPO / 'config')
         self.assertEqual({v['node'] for v in routes.values()}, {fixtures.AMD,fixtures.XPU,fixtures.CUDA,fixtures.GATEWAY})
         self.assertTrue(all(k.startswith(v['node'] + '/') for k,v in routes.items()))

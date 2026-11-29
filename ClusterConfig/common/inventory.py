@@ -1,4 +1,4 @@
-"""Discover node identities and the gateway from YAML; roles drive dispatch."""
+"""Discover node identities and the gateway from YAML; the configured runtime drives dispatch."""
 from pathlib import Path
 import re
 
@@ -7,7 +7,52 @@ import yaml
 CONFIG = Path(__file__).resolve().parents[1] / 'config'
 
 
-def load_profile(path):
+def runtime_name(profile):
+    if profile.get('role') == 'gateway':
+        return 'litellm'
+    # Older llama-swap profiles selected the runtime through role: worker.
+    return profile.get('runtime', 'llama-swap' if profile.get('role') == 'worker' else None)
+
+
+def cluster_models(directory=CONFIG):
+    return yaml.safe_load((directory / 'cluster-models.yaml').read_text(encoding='utf-8'))
+
+
+def model_settings(profile, catalog):
+    node = profile['node']
+    runtime = runtime_name(profile)
+    if runtime != 'llama-swap':
+        section = 'local_models' if runtime == 'litellm' else 'edge_models'
+        profile[section] = {k: v for k, v in catalog[section].items() if k.startswith(node + '/')}
+        if runtime == 'litellm':
+            profile['catalog_overlays'] = catalog.get('catalog_overlays', [])
+        return
+    profile['models'] = {}
+    profile['modes'] = {}
+    for name, mode in catalog['modes'].items():
+        selection = mode['nodes'].get(node)
+        if mode['runtime'] == 'comfyui':
+            assets = [m['destination'] for m in catalog['media_models'] if selection in m['bundles']]
+            if not assets or not isinstance(selection, str):
+                raise ValueError(f'{name}/{node}: expected a defined video bundle, got {selection!r}')
+            resolved = dict(runtime='comfyui', bundles=[selection], models=assets)
+        else:
+            if isinstance(selection, str):
+                selection = [selection]
+            if mode['runtime'] != 'llm' or not isinstance(selection, list) or not selection:
+                raise ValueError(f'{name}/{node}: expected a language model list')
+            aliases = [node + '/' + key for key in selection]
+            standard = mode['catalog'] == 'standard'
+            library = catalog['models'] if standard else catalog[mode['catalog']]['models']
+            if any(key not in library or not library[key].get('enabled', True) for key in selection):
+                raise ValueError(f'{name}/{node}: unknown or disabled language model in {selection}')
+            if standard:
+                profile['models'].update({alias: library[key] for alias, key in zip(aliases, selection)})
+            resolved = dict(runtime='llm', catalog=mode['catalog'], models=aliases)
+        profile['modes'][name] = resolved
+
+
+def load_profile(path, catalog=None):
     data = yaml.safe_load(path.read_text(encoding='utf-8'))
     if isinstance(data, dict) and 'profile' in data.get('hardware', {}):
         hardware = data['hardware'].copy()
@@ -16,6 +61,13 @@ def load_profile(path):
         if key not in mapping:
             raise ValueError(f'{path.name}: unknown hardware profile {key!r}')
         data['hardware'] = {**mapping[key], **hardware}
+    if isinstance(data, dict) and 'node' in data and data.get('role') in ('node', 'worker', 'edge'):
+        runtime = runtime_name(data)
+        if runtime not in ('llama-swap', 'ollama', 'geniex'):
+            raise ValueError(f'Unknown node runtime in {path.name}: {runtime}')
+        data.update(role='node', runtime=runtime)
+    if isinstance(data, dict) and 'node' in data:
+        model_settings(data, catalog if catalog is not None else cluster_models(path.parent))
     return data
 
 
@@ -37,14 +89,17 @@ def check_gpu(hardware, drm=Path('/sys/class/drm')):
 
 def profiles(directory=CONFIG):
     result = {}
+    catalog = cluster_models(directory)
     for path in sorted(directory.glob('*.yaml')):
-        data = load_profile(path)
+        if path.name == 'cluster-models.yaml':
+            continue
+        data = load_profile(path, catalog)
         if not isinstance(data, dict) or 'node' not in data:
             continue
         name = data['node']
         if name != path.stem or not re.fullmatch(r'[a-zA-Z0-9][a-zA-Z0-9_-]*', name):
             raise ValueError(f'Invalid node identity in {path.name}')
-        if data.get('role') not in ('gateway', 'worker', 'edge'):
+        if data.get('role') not in ('gateway', 'node'):
             raise ValueError(f'Unknown role in {path.name}')
         result[name] = data
     return result
@@ -93,6 +148,7 @@ if __name__ == '__main__':
 
     parser = argparse.ArgumentParser()
     parser.add_argument('--gateway-yaml', action='store_true', help='Read active gateway YAML from stdin')
+    parser.add_argument('--runtimes', action='store_true', help='Include runtime in gateway inventory output')
     args = parser.parse_args()
     nodes = profiles()
     name = gateway(nodes)
@@ -102,6 +158,6 @@ if __name__ == '__main__':
             parser.error('Remote YAML does not match the configured gateway')
         nodes[name] = config
         for node, role in members(nodes):
-            print(node, role, sep='\t')
+            print(node, role, *([runtime_name(nodes[node])] if args.runtimes else []), sep='\t')
     else:
         print(name)

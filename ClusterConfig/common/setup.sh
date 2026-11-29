@@ -9,6 +9,16 @@ HERE="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 entry="$HERE/manage.py"
 offline=
 case "${1:-}" in
+  --receive-catalog)
+    cd "$HERE/../config"
+    tmp=$(mktemp .catalog.XXXXXX)
+    trap 'rm -f "$tmp"' EXIT
+    python3 -m base64 -d > "$tmp"
+    [[ $(git hash-object --no-filters "$tmp") == "${2:?expected catalog hash}" ]] || { echo 'Catalog transfer incomplete' >&2; exit 1; }
+    chmod 644 "$tmp"
+    mv -f "$tmp" cluster-models.yaml
+    exit 0
+    ;;
   --inventory)
     entry="$HERE/modes.py"
     shift

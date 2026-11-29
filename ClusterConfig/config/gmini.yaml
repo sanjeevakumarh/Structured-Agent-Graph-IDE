@@ -1,6 +1,9 @@
 # EVO-X2 / gfx1151 / 112 GiB GTT. Keep OS, ROCm 7.2.1 and GTT settings intact.
 node: gmini
-role: worker
+role: node
+runtime: llama-swap
+media_backend: rocm
+media_storage: ~/PrivateVideo
 hardware:
   profile: amd
   backends: [vulkan, rocm]
@@ -26,48 +29,6 @@ calibration:
   trials: 3
 # context is per request slot; total KV pool = context × parallel.
 resident_groups: []  # optional lists of model IDs; validate combined memory before using
-models:
-  gmini/qwen3-coder-next-80b-q4_k_m:
-    source:
-      repo: unsloth/Qwen3-Coder-Next-GGUF
-      revision: 3c43105b7199f5005fd64c4d5426c0da88e91335
-      files: [Qwen3-Coder-Next-Q4_K_M.gguf]
-    parallel: 2
-    tool_test: true
-    test_request: {}
-    context: 32768
-    target_context: 131072  # calibration goal, not guaranteed fit
-    cache_type_k: f16  # safe starting value; calibrate to tune
-    cache_type_v: f16
-    flash_attention: auto
-  gmini/gpt-oss-120b-mxfp4:
-    source:
-      repo: ggml-org/gpt-oss-120b-GGUF
-      revision: 7200b74bea78b0a2964ef9f3897eefa401e890ff
-      files: [gpt-oss-120b-MXFP4.gguf]
-    args: [-b, 2048, -ub, 2048]
-    parallel: 1
-    tool_test: true
-    test_request: {reasoning_effort: low}
-    context: 32768
-    target_context: 65536  # calibration goal, not guaranteed fit
-    cache_type_k: f16  # safe starting value; calibrate to tune
-    cache_type_v: f16
-    flash_attention: auto
-  gmini/qwen3.6-35b-a3b-ud-q4_k_m:
-    source:
-      repo: unsloth/Qwen3.6-35B-A3B-GGUF
-      revision: 4a3a39659678d382ccdb388bced90e5a711cd5ea
-      files: [Qwen3.6-35B-A3B-UD-Q4_K_M.gguf, mmproj-F16.gguf]
-    parallel: 2
-    tool_test: true
-    test_request: {chat_template_kwargs: {enable_thinking: false}}
-    context: 32768
-    target_context: 131072  # calibration goal, not guaranteed fit
-    cache_type_k: f16  # safe starting value; calibrate to tune
-    cache_type_v: f16
-    flash_attention: auto
-
 # Seed cleanup: dedicated inventoried inference paths, never OS drivers.
 legacy_cleanup:
   services: [ollama.service, llama-swap.service]
@@ -76,27 +37,3 @@ legacy_cleanup:
     - ~/llama-vulkan-gmini
     - /usr/local/lib/ollama
   files: [/usr/local/bin/ollama, /usr/local/bin/llama-swap, ~/llama-swap.yaml]
-
-# Runtime and available models per cluster mode. YAML anchors share identical selections.
-modes:
-  general: &general
-    runtime: llm
-    catalog: standard
-    models:
-      - gmini/qwen3-coder-next-80b-q4_k_m
-      - gmini/gpt-oss-120b-mxfp4
-      - gmini/qwen3.6-35b-a3b-ud-q4_k_m
-  general-abliterated: &alternate
-    runtime: llm
-    catalog: abliterated
-    models:
-      - gmini/gpt-oss-120b-heretic-mxfp4
-      - gmini/qwen3.6-35b-heretic-q4_k_m
-      - gmini/qwen3-coder-next-abliterated-q4_k_m
-  video: *general
-  video-abliterated:
-    runtime: llm
-    catalog: abliterated
-    models:
-      - gmini/gpt-oss-120b-heretic-mxfp4
-      - gmini/qwen3.6-35b-heretic-q4_k_m

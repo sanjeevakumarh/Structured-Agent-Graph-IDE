@@ -3,6 +3,12 @@ llama_cpp: b12777
 llama_swap: v277
 litellm: '1.111.0'
 python: '3.12'
+# Media setup fallback on x86_64 Linux workers without uv on PATH.
+media_uv:
+  version: '0.13.10'
+  file: uv-x86_64-unknown-linux-gnu.tar.gz
+  sha256: bf65ac1a0af10f92c522d91ac096c7c0a39657647b155577e7836c2cbbb4526c
+  size: 17113138
 # Published release asset hashes; update together with llama_cpp.
 assets:
   vulkan:

@@ -6,8 +6,5 @@ role: gateway
 bind: tailnet
 port: 4001
 endpoint: http://localhost:11434
-catalog_overlays: [abliterated]  # Distinct aliases; workers select the active catalog.
-local_models:
-  macmini/qwen3-embedding-0.6b-q8_0: {model: 'qwen3-embedding:0.6b', embedding: true}
 legacy_launch_agent: local.litellm
 prune_native_models: true

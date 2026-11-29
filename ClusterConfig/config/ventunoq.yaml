@@ -1,13 +1,9 @@
 # Only enabled baseline models; native vendor runtime and drivers are kept.
 node: ventunoq
-role: edge
+role: node
 runtime: geniex
 endpoint: http://localhost:18181
 bind: localhost
 request_timeout: 300
-edge_models:
-  ventunoq/qwen3-4b-instruct-2507-w4a16:
-    id: qualcomm/Qwen3-4B-Instruct-2507:W4A16
-    think: false
 retire_models: []
 prune_native_models: true

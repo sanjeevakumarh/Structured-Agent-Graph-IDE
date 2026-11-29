@@ -7,8 +7,10 @@ param(
     [ValidateSet('health','validate','setup','benchmark','calibrate')]
     [string]$Action = 'health',
     [switch]$Yes,
+    [switch]$SyncCatalog,
     [string]$OnlyNode
 )
+if ($SyncCatalog -and $Action -ne 'setup') { throw '-SyncCatalog requires setup.' }
 # Read local settings relative to this script, not the current working directory.
 $ConfigPath = Join-Path $PSScriptRoot 'config/cluster.local.json'
 if (-not (Test-Path -LiteralPath $ConfigPath -PathType Leaf)) {
@@ -46,7 +48,7 @@ $Gateway = if (Get-Command $InventoryPython -ErrorAction SilentlyContinue) {
 }
 if (-not $Gateway -and (Get-Command uv -ErrorAction SilentlyContinue)) {
     $InventoryPython = 'uv'
-    $InventoryArgs = @('run','--offline','--no-project','--with','pyyaml','--python','3.12','python',$InventoryScript)
+    $InventoryArgs = @('run','--offline','--no-project','--with','pyyaml==6.0.3','--python','3.12','python',$InventoryScript)
     $Gateway = & $InventoryPython @InventoryArgs
 }
 if ($LASTEXITCODE -ne 0 -or $Gateway -notmatch '^[a-zA-Z0-9][a-zA-Z0-9_-]*$') { throw 'Cannot discover gateway from local profiles (Python + PyYAML required).' }
@@ -55,12 +57,14 @@ if ($MacTarget -notmatch '^(?:[A-Za-z0-9_][A-Za-z0-9_.-]*@)?[A-Za-z0-9][A-Za-z0-
 # Membership lives on the gateway. Reading the YAML works across launcher versions.
 $GatewayYaml = & ssh @SSH -T $MacTarget "cd $Repo && cat 'config/$Gateway.yaml'"
 if ($LASTEXITCODE -ne 0) { throw 'Cannot read the gateway YAML over SSH.' }
-$Rows = @($GatewayYaml | & $InventoryPython @InventoryArgs --gateway-yaml)
+$Rows = @($GatewayYaml | & $InventoryPython @InventoryArgs --gateway-yaml --runtimes)
 if ($LASTEXITCODE -ne 0) { throw 'Cannot read inventory from the gateway checkout.' }
 $Roles = [ordered]@{}
+$Runtimes = @{}
 foreach ($Row in $Rows) {
-    if ($Row -notmatch '^([A-Za-z0-9][A-Za-z0-9_-]*)\t(worker|edge|gateway)$') { throw 'Invalid inventory response.' }
+    if ($Row -notmatch '^([A-Za-z0-9][A-Za-z0-9_-]*)\t(node|gateway)\t([a-z0-9-]+)$') { throw 'Invalid inventory response.' }
     $Roles.Add($Matches[1], $Matches[2])
+    $Runtimes[$Matches[1]] = $Matches[3]
 }
 $Members = @($Roles.Keys)
 $NodeNames = @($Members | Where-Object { $Roles[$_] -ne 'gateway' }) + @($Members | Where-Object { $Roles[$_] -eq 'gateway' })
@@ -88,13 +92,28 @@ if ($Action -eq 'setup') {
             throw "Setup aborted: $($Node.Name) needs v0.11.2 or later for all-mode setup. Update its checkout first."
         }
     }
+    if ($SyncCatalog) {
+        # Send only the reviewed catalog. Each receiver replaces its file atomically.
+        $Catalog = 'config/cluster-models.yaml'
+        $Payload = [Convert]::ToBase64String([IO.File]::ReadAllBytes((Join-Path $PSScriptRoot $Catalog)))
+        $Blob = & git -C $PSScriptRoot hash-object --no-filters $Catalog
+        if ($LASTEXITCODE -ne 0 -or $Blob -notmatch '^[0-9a-f]{40,64}$') { throw 'Cannot hash the local catalog.' }
+        foreach ($Node in $Nodes) {
+            & ssh @SSH -T $Node.Target "cd $Repo && test -f $Catalog && command -v python3 >/dev/null"
+            if ($LASTEXITCODE -ne 0) { throw "Update the checkout on $($Node.Name) before syncing the catalog." }
+        }
+        foreach ($Node in $Nodes) {
+            $Payload | & ssh @SSH -T $Node.Target "cd $Repo && bash common/setup.sh --receive-catalog $Blob"
+            if ($LASTEXITCODE -ne 0) { throw "Catalog sync failed on $($Node.Name)." }
+        }
+    }
     # Preserve existing gateway keys and distribute the worker key privately.
     & ssh @SSH -T $MacTarget "$RemoteEnv cd $Repo && bash common/setup.sh $Gateway --init-keys"
     if ($LASTEXITCODE -ne 0) { throw 'Gateway key initialization failed.' }
     $WorkerKey = & ssh @SSH -T $MacTarget 'cat ~/inference/config/worker.key'
     if ($LASTEXITCODE -ne 0 -or ($WorkerKey -join '') -notmatch '^sk-[A-Za-z0-9_-]{32,}$') { throw 'Could not read valid worker key.' }
     try {
-        foreach ($Node in @($Nodes | Where-Object { $Roles[$_.Name] -eq 'worker' })) {
+        foreach ($Node in @($Nodes | Where-Object { $Runtimes[$_.Name] -eq 'llama-swap' })) {
             $WorkerKey | & ssh @SSH -T $Node.Target 'umask 077; mkdir -p ~/inference/config && chmod 700 ~/inference/config && cat > ~/inference/config/worker.key && chmod 600 ~/inference/config/worker.key'
             if ($LASTEXITCODE -ne 0) { throw "Key distribution failed: $($Node.Name)" }
         }

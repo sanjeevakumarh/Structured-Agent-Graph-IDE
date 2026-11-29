@@ -16,6 +16,35 @@ import modes as m
 
 
 class ModesTests(unittest.TestCase):
+    def test_repair_installed_media_unit_can_resume_after_reload_failure(self):
+        from pathlib import PurePosixPath
+        base = PurePosixPath('/private/video files')
+        with tempfile.TemporaryDirectory() as tmp, patch.object(m, 'ROOT', PurePosixPath('/inference')), patch.object(m, 'run') as run:
+            path = Path(tmp) / m.MEDIA
+            install = Path(tmp) / 'receipt.json'
+            run.return_value.stdout = 'worker'
+            unit = m.media_unit(base, base / 'comfy', 'cuda')
+            self.assertIn('WorkingDirectory=/private/video files\n', unit)
+            self.assertIn('EnvironmentFile=/inference/config/media.env\n', unit)
+            self.assertIn('"--base-directory" "/private/video files"', unit)
+            legacy = unit.replace('WorkingDirectory=/private/video files', 'WorkingDirectory="/private/video files"').replace(
+                'EnvironmentFile=/inference/config/media.env', 'EnvironmentFile="/inference/config/media.env"')
+            path.write_bytes(legacy.encode())
+            receipt = dict(node='worker', base=str(base), runtime=str(base / 'comfy'), unit=m.digest(path))
+            install.write_text(json.dumps(receipt))
+            with patch.object(m, 'private_path', return_value=base), patch.object(m, 'media_unit', return_value=unit), patch.object(m, 'media_backend', return_value='cuda'), patch.object(m, 'install_text', side_effect=lambda p, text: p.write_bytes(text.encode())) as replace, patch.object(m, 'write', side_effect=lambda p, data: p.write_text(json.dumps(data))):
+                run.side_effect = RuntimeError('reload failed')
+                with self.assertRaisesRegex(RuntimeError, 'reload failed'):
+                    m.repair_media_unit(install, path, 'worker', base)
+                run.side_effect = None
+                m.repair_media_unit(install, path, 'worker', base)
+                m.repair_media_unit(install, path, 'worker', base)
+                replace.assert_called_once()
+                self.assertEqual(m.read(install)['unit'], m.digest(path))
+                path.write_bytes(b'edited')
+                with self.assertRaisesRegex(RuntimeError, 'differs'):
+                    m.repair_media_unit(install, path, 'worker', base)
+
     def test_gpu_profiles_match_sysfs(self):
         from inventory import check_gpu
         with tempfile.TemporaryDirectory() as tmp:

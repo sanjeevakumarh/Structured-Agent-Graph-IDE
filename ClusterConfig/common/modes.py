@@ -125,8 +125,11 @@ def unit_quote(value):
 def install_text(path, text):
     import tempfile
     with tempfile.TemporaryDirectory() as tmp:
-        source = Path(tmp) / 'unit'
+        source = Path(tmp) / path.name
         source.write_text(text)
+        if path.name == MEDIA:
+            result = run('systemd-analyze', 'verify', source, check=False)
+            require(result.returncode == 0, 'Invalid media service: ' + result.stderr.strip())
         run('sudo', 'install', '-D', '-m', '0644', source, path)
 
 
@@ -198,6 +201,43 @@ def media_uv(c):
     return binary
 
 
+def media_unit(base, runtime, backend):
+    env = base / 'venv'
+    command = [env / 'bin/python', runtime / 'main.py', '--listen', '127.0.0.1', '--port', '8188',
+               '--base-directory', base, '--models-directory', '${MEDIA_MODELS}', '--disable-auto-launch', '--disable-all-custom-nodes',
+               '--offline', '--use-pytorch-cross-attention', '--lowvram']
+    if backend == 'cuda':
+        command += ['--cuda-device', '0']
+    unit = '# local-ai-cluster private media\n[Unit]\nDescription=Private local ComfyUI\n[Service]\n'
+    unit += 'User=' + run('id', '-un').stdout.strip() + '\nUMask=0077\n'
+    unit += 'WorkingDirectory=' + str(base) + '\n'
+    unit += 'ExecStart=/usr/bin/flock --no-fork -n ' + unit_quote(ROOT / '.accelerator.lock') + ' ' + ' '.join(map(unit_quote, command)) + '\n'
+    unit += 'EnvironmentFile=' + str(ROOT / 'config/media.env') + '\n'
+    unit += 'Environment="HF_HUB_OFFLINE=1" "TRANSFORMERS_OFFLINE=1" "HF_HUB_DISABLE_TELEMETRY=1"\n'
+    unit += 'Environment="XDG_CACHE_HOME=' + str(base / 'cache') + '"\n'
+    unit += 'NoNewPrivileges=true\nPrivateTmp=true\nProtectSystem=strict\nReadWritePaths=' + unit_quote(base) + ' ' + unit_quote(ROOT) + '\n'
+    unit += 'IPAddressDeny=any\nIPAddressAllow=localhost\nRestart=no\nTimeoutStopSec=120\n'
+    return unit
+
+
+def repair_media_unit(install, path, node, base):
+    receipt = read(install)
+    require(receipt['node'] == node and private_path(receipt['base']) == base,
+            'Installed media path differs from the node configuration')
+    expected = media_unit(base, Path(receipt['runtime']), media_backend(node)).encode()
+    # Previous releases quoted scalar paths as if they were ExecStart arguments.
+    legacy = re.sub(rb'^(WorkingDirectory|EnvironmentFile)=(.+)$', rb'\1="\2"', expected, flags=re.M)
+    current = path.read_bytes()
+    if current == expected and receipt['unit'] == hashlib.sha256(expected).hexdigest():
+        return
+    require(current in (legacy, expected) and receipt['unit'] == hashlib.sha256(legacy).hexdigest(),
+            'Installed media unit differs from the managed configuration')
+    if current == legacy:
+        install_text(path, expected.decode())
+    run('sudo', 'systemctl', 'daemon-reload')
+    write(install, dict(receipt, unit=digest(path)))
+
+
 def provision_media(node, storage, uv):
     backend = media_backend(node)
     require(storage, '--storage is required for provision-media')
@@ -235,24 +275,10 @@ def provision_media(node, storage, uv):
     (base / 'installed-packages.txt').write_text(run(uv, 'pip', 'freeze', '--python', env / 'bin/python').stdout)
     for name in ('input', 'output', 'temp', 'user', 'models', 'cache'):
         (base / name).mkdir(exist_ok=True, mode=0o700)
-    # Model downloads are a separate explicit operation, after runtime smoke tests.
-    command = [env / 'bin/python', runtime / 'main.py', '--listen', '127.0.0.1', '--port', '8188',
-               '--base-directory', base, '--models-directory', '${MEDIA_MODELS}', '--disable-auto-launch', '--disable-all-custom-nodes',
-               '--offline', '--use-pytorch-cross-attention', '--lowvram']
-    if backend == 'cuda':
-        command += ['--cuda-device', '0']
-    unit = '# local-ai-cluster private media\n[Unit]\nDescription=Private local ComfyUI\n[Service]\n'
-    unit += 'User=' + run('id', '-un').stdout.strip() + '\nUMask=0077\n'
-    unit += 'WorkingDirectory=' + unit_quote(base) + '\n'
-    unit += 'ExecStart=/usr/bin/flock --no-fork -n ' + unit_quote(ROOT / '.accelerator.lock') + ' ' + ' '.join(map(unit_quote, command)) + '\n'
-    unit += 'EnvironmentFile=' + unit_quote(ROOT / 'config/media.env') + '\n'
     from manage import atomic
     if not (ROOT / 'config/media.env').exists():
         atomic(ROOT / 'config/media.env', 'MEDIA_MODELS=' + unit_quote(base / 'models') + '\n')
-    unit += 'Environment="HF_HUB_OFFLINE=1" "TRANSFORMERS_OFFLINE=1" "HF_HUB_DISABLE_TELEMETRY=1"\n'
-    unit += 'Environment="XDG_CACHE_HOME=' + str(base / 'cache') + '"\n'
-    unit += 'NoNewPrivileges=true\nPrivateTmp=true\nProtectSystem=strict\nReadWritePaths=' + unit_quote(base) + ' ' + unit_quote(ROOT) + '\n'
-    unit += 'IPAddressDeny=any\nIPAddressAllow=localhost\nRestart=no\nTimeoutStopSec=120\n'
+    unit = media_unit(base, runtime, backend)
     path = Path('/etc/systemd/system') / MEDIA
     if path.exists():
         require(path.read_text() == unit, 'Existing media service differs from the configured unit')
@@ -373,10 +399,8 @@ def setup_worker(c):
             provision_catalog(node, catalog)
         if bundles:
             if install.is_file():
-                receipt = read(install)
-                require(receipt['node'] == node and private_path(receipt['base']) == private_path(c.c['media_storage'])
-                        and receipt['unit'] == digest(Path('/etc/systemd/system') / MEDIA),
-                        'Installed media path or service differs from the node configuration')
+                repair_media_unit(install, Path('/etc/systemd/system') / MEDIA, node,
+                                  private_path(c.c['media_storage']))
             if uv is not None:
                 provision_media(node, c.c['media_storage'], uv)
             verify_media(node)

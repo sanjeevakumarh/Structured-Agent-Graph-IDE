@@ -14,9 +14,11 @@ The Mac mini is the gateway (LiteLLM on port 4001) and must stay on. Gmini, P520
 ```powershell
 .\cluster.ps1 setup
 ```
-This sets up the workers, then the Mac, and distributes the shared key. To set up a single machine instead, run `./setup-<node>.sh` on it (workers first, the Mac last). Add `--dry-run` to preview. The first setup deletes the legacy paths listed under `legacy_cleanup` in that node's YAML, so review them first.
+On Mac, use `./cluster.sh setup`. Setup checks each selected checkout, attempts each eligible worker, then sets up the Mac, and distributes the shared key. To set up a single machine instead, run `./setup-<node>.sh` on it (workers first, the Mac last). Add `--dry-run` to preview. The first setup deletes the legacy paths listed under `legacy_cleanup` in that node's YAML, so review them first.
 
 During first setup, workers configured for media review prompt you to inspect their sample clips through the worker’s ComfyUI tunnel.
+
+Use `.\cluster.ps1 health` or `./cluster.sh health` for a per-node health summary. Setup and health finish with one result per server, including unreachable workers. Both controllers use the Mac inventory.
 
 **3. Choose a mode.** Pause new submissions before switching. The switch unloads idle LLMs immediately. If a worker has an outstanding request or a queued render, retry after it finishes.
 
@@ -46,7 +48,7 @@ The modes are `general`, `general-abliterated`, `video` and `video-abliterated`.
 | Daily check | `.\cluster.ps1 health`. `DEGRADED` means the gateway is up but a backend isn't. |
 | Test a mode | `.\cluster.ps1 SmokeTest MODE`. The mode stays active afterwards. |
 | Measure a mode | `.\cluster.ps1 calibrate MODE`. Each node prints its report path (`~/inference/benchmarks/<mode>-<suite>-<id>/report.json`). |
-| A switch failed partway | Switches apply one node at a time. Run `status`, fix the failed node, then run the switch again. |
+| A switch failed partway | The PowerShell and Bash launchers contact enabled workers in parallel. Check **Node results**, then retry a failed worker with `.\cluster-mode.ps1 <mode> -Node <name>`. The command returns a failure code after all workers finish if any failed. |
 | OS updates (Linux) | `sudo ./setup-os-maintenance.sh --install-timer` (daily at 03:00). |
 
 Setup is incremental. Each node records what it installed in `~/inference/config/setup-state.json` and only redoes the parts that changed. Use `-OnlyNode NAME` with `cluster.ps1` to target one node. Mac equivalents for the test suites: `./cluster.sh SmokeTest MODE` and `./cluster.sh calibrate MODE`.

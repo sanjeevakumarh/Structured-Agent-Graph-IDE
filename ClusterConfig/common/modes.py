@@ -758,8 +758,11 @@ def ssh_command(node):
     return ['ssh', '-o', 'BatchMode=yes', '-o', 'StrictHostKeyChecking=yes', '-o', 'ConnectTimeout=8', target], 'cd ' + quoted + ' && '
 
 
-def remote(args):
-    ssh, prefix = ssh_command(args.node)
+def remote_command(args):
+    if getattr(args, 'local_gateway', False):
+        ssh, prefix = [], 'cd ' + shlex.quote(str(REPO)) + ' && '
+    else:
+        ssh, prefix = ssh_command(args.node)
     command = ['bash', 'common/setup.sh', '--modes', args.action, '--node', args.node, '--catalog', args.catalog]
     if getattr(args, 'suite', None):
         command += ['--suite', args.suite]
@@ -775,7 +778,11 @@ def remote(args):
         command += ['--storage', args.storage]
     if args.bundle:
         command += ['--bundle', args.bundle]
-    cmd = prefix + shlex.join(command)
+    return ssh, prefix + shlex.join(command)
+
+
+def remote(args):
+    ssh, cmd = remote_command(args)
     if args.dry_run:
         print('SSH (not executed): ' + ssh[-1] + ' ' + cmd)
         return
@@ -795,17 +802,22 @@ def gateway_status(node):
     print(json.dumps({'router_active': c.service_active(), 'routes': sorted(c.c['routes'])}))
 
 
-def cluster(args, nodes):
+def enabled_members(nodes, dry_run=False):
     import yaml
     name = gateway(nodes)
-    if not args.dry_run and sys.platform != 'darwin':
+    if not dry_run and sys.platform != 'darwin':
         ssh, prefix = ssh_command(name)
         result = subprocess.run([*ssh, prefix + 'cat ' + shlex.quote('config/' + name + '.yaml')],
                                 check=True, stdout=subprocess.PIPE)
         config = yaml.safe_load(result.stdout)
         require(config['node'] == name and config['role'] == 'gateway', 'Unexpected gateway inventory')
         nodes[name] = config
-    active_nodes = dict(members(nodes))
+    return dict(members(nodes))
+
+
+def cluster(args, nodes):
+    name = gateway(nodes)
+    active_nodes = enabled_members(nodes, args.dry_run)
     if args.node:
         require(args.node in active_nodes, args.node + ' is outside the enabled inventory')
         active_nodes = {args.node: active_nodes[args.node]}
@@ -818,22 +830,43 @@ def cluster(args, nodes):
         eligible = [n for n, role in active_nodes.items() if role != 'gateway'
                     and (not media_suite or nodes[n].get('runtime') == 'llama-swap')]
         require(eligible, f'No enabled worker can exercise {args.profile}')
+    parallel = getattr(args, 'parallel', False)
+    jobs = []
+    outcomes = {}
+    if parallel:
+        from parallel_modes import display, run_group
     for node, role in active_nodes.items():
         if media_suite and nodes[node].get('runtime') in ('ollama', 'geniex'):
             if args.node:
                 raise RuntimeError(f'{node} has no media runtime for {args.profile}')
-            print(f'{node}: skip (no media runtime)')
+            if parallel:
+                outcomes[node] = ('SKIPPED', 'no media runtime')
+            else:
+                print(f'{node}: skip (no media runtime)')
             continue
         if args.profile and role == 'gateway' and not suite:
-            print(node + ': LiteLLM router')
+            if parallel:
+                outcomes[node] = ('ROUTER', 'LiteLLM')
+            else:
+                print(node + ': LiteLLM router')
             continue
         action = 'general' if args.profile else 'status'
         if args.dry_run:
             if nodes[node].get('runtime') == 'llama-swap' and args.profile:
                 selection = nodes[node]['modes'][args.profile]
-                print(f"{node}: {args.profile} | {selection['runtime']} | {', '.join(selection['models'])}")
+                detail = f"{args.profile} | {selection['runtime']} | {', '.join(selection['models'])}"
             else:
-                print(f"{node}: {args.profile or action} | {role}")
+                detail = f"{args.profile or action} | {role}"
+            if parallel:
+                outcomes[node] = ('PREVIEW', detail)
+            else:
+                print(f"{node}: {detail}")
+            continue
+        remote_args = argparse.Namespace(**{**vars(args), 'node': node, 'action': action,
+                                            'quiesced': bool(args.profile)})
+        if parallel:
+            remote_args.local_gateway = role == 'gateway' and sys.platform == 'darwin'
+            jobs.append(remote_args)
             continue
         print(f'{node}: {args.profile or action}', flush=True)
         try:
@@ -844,8 +877,7 @@ def cluster(args, nodes):
             if role == 'gateway' and sys.platform == 'darwin':
                 gateway_status(node)
                 continue
-            remote(argparse.Namespace(**{**vars(args), 'node': node, 'action': action,
-                                         'quiesced': bool(args.profile)}))
+            remote(remote_args)
         except ReviewRequired as error:
             failures.append(f'{node}: {error}')
             print(f'{node}: skipped ({error})', flush=True)
@@ -853,6 +885,21 @@ def cluster(args, nodes):
             if args.profile and not suite:
                 raise RuntimeError(f'{node}: {error}') from error
             failures.append(f'{node}: {error}')
+    if jobs:
+        # Gateway suites exercise worker routes after worker suites finish.
+        outcomes.update(run_group([job for job in jobs if not suite or job.node != name]))
+        outcomes.update(run_group([job for job in jobs if suite and job.node == name]))
+    if outcomes:
+        print('\nNode results', flush=True)
+        for node in active_nodes:
+            if node not in outcomes:
+                continue
+            status, detail = outcomes[node]
+            if status == 'OK' and args.profile and not suite and nodes[node].get('runtime') == 'llama-swap':
+                status, detail = 'SWITCHED', args.profile
+            if status in ('FAILED', 'REVIEW'):
+                failures.append(f'{node}: {detail}')
+            display(node, status, detail)
     require(not failures, '\n'.join(failures))
 
 
@@ -862,6 +909,7 @@ def main():
     nodes = profiles()
     p.add_argument('--node', choices=nodes)
     p.add_argument('--suite', choices=['smoketest', 'calibrate'])
+    p.add_argument('--parallel', action='store_true', help=argparse.SUPPRESS)
     p.add_argument('--roles', action='store_true', help='Include roles in inventory output')
     p.add_argument('--catalog', choices=['standard', 'abliterated'], default='standard')
     p.add_argument('--profile', choices=cluster_models()['modes'])

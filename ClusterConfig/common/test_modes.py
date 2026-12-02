@@ -90,6 +90,37 @@ class ModesTests(unittest.TestCase):
                 m.cluster(args, fixtures.NODES)
             self.assertIn(fixtures.CUDA, [call.args[0].node for call in remote.call_args_list])
 
+    def test_parallel_switch_finishes_healthy_worker_after_ssh_failure(self):
+        import yaml
+        nodes = fixtures.NODES.copy()
+        config = dict(nodes[fixtures.GATEWAY], nodes=[fixtures.XPU, fixtures.CUDA])
+        args = argparse.Namespace(profile='video', node=None, dry_run=False, parallel=True,
+                                  catalog='standard', suite=None, storage=None, bundle=None)
+        real_popen = subprocess.Popen
+        def simulate(argv, **kwargs):
+            code = 255 if argv[-2] == fixtures.XPU else 0
+            return real_popen([sys.executable, '-c', f'print("worker output"); raise SystemExit({code})'], **kwargs)
+        output = io.StringIO()
+        with patch.object(sys, 'platform', 'win32'), patch.object(m, 'ssh_command', side_effect=lambda name: (['ssh', name], '')), patch.object(subprocess, 'run', return_value=types.SimpleNamespace(stdout=yaml.safe_dump(config))), patch.object(subprocess, 'Popen', side_effect=simulate), contextlib.redirect_stdout(output):
+            with self.assertRaisesRegex(RuntimeError, 'SSH connection failed'):
+                m.cluster(args, nodes)
+        self.assertIn(f'[{fixtures.XPU}] FAILED', output.getvalue())
+        self.assertIn(f'[{fixtures.CUDA}] SWITCHED video', output.getvalue())
+        self.assertIn(f'[{fixtures.CUDA}] worker output', output.getvalue())
+
+    def test_parallel_sudo_prompts_reach_only_their_node(self):
+        import parallel_modes as pm
+        real_popen = subprocess.Popen
+        def simulate(argv, **kwargs):
+            node = argv[-2]
+            token = argv[-1].split('CLUSTER_SUDO_', 1)[1].splitlines()[0]
+            script = f'print("CLUSTER_SUDO_{token}", flush=True); raise SystemExit(input() != "{node}-answer")'
+            return real_popen([sys.executable, '-c', script], **kwargs)
+        jobs = [types.SimpleNamespace(node=name, profile='video') for name in ('one', 'two')]
+        with patch.object(pm, 'remote_command', side_effect=lambda job: (['ssh', job.node], 'run')), patch.object(sys.stdin, 'isatty', return_value=True), patch.object(subprocess, 'Popen', side_effect=simulate), patch.object(pm.getpass, 'getpass', side_effect=lambda prompt: prompt.split(']')[0][1:] + '-answer'), contextlib.redirect_stdout(io.StringIO()) as output:
+            self.assertEqual(pm.run_group(jobs), {job.node: ('OK', '') for job in jobs})
+            self.assertNotIn('-answer', output.getvalue())
+
     def test_live_switch_stops_at_first_failure(self):
         args = argparse.Namespace(profile='video', node=None, dry_run=False)
         with patch.object(sys, 'platform', 'darwin'), patch.object(m, 'remote', side_effect=RuntimeError('busy')) as remote:

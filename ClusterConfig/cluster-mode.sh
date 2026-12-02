@@ -7,4 +7,4 @@ case "$mode" in
   *) shift || true ;;
 esac
 if [[ $mode != status ]]; then set -- --profile "$mode" "$@"; fi
-exec bash common/setup.sh --modes cluster "$@"
+exec bash common/setup.sh --modes cluster --parallel "$@"

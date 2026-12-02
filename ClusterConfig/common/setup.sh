@@ -19,6 +19,11 @@ case "${1:-}" in
     mv -f "$tmp" cluster-models.yaml
     exit 0
     ;;
+  --admin)
+    entry="$HERE/cluster_admin.py"
+    offline=--offline
+    shift
+    ;;
   --inventory)
     entry="$HERE/modes.py"
     shift

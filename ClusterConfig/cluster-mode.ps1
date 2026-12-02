@@ -8,7 +8,7 @@ param(
     [Alias('-node')][string]$Node
 )
 $entry = Join-Path $PSScriptRoot 'common/modes.py'
-$arguments = @($entry, 'cluster')
+$arguments = @($entry, 'cluster', '--parallel')
 if ($Mode -ne 'status') { $arguments += @('--profile', $Mode) }
 if ($Suite) { $arguments += @('--suite', $Suite.ToLowerInvariant()) }
 if ($Node) { $arguments += @('--node', $Node) }

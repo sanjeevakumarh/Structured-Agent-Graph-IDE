@@ -35,6 +35,8 @@ The modes are `general`, `general-abliterated`, `video` and `video-abliterated`.
 .\cluster.ps1 SmokeTest general
 ```
 
+**Make a video:** [Render a 21-second movie from a Windows folder](video/README.md).
+
 ## Routine and maintenance
 
 | When | Do |

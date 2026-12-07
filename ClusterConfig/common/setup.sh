@@ -5,6 +5,22 @@
 set -euo pipefail
 export PATH="/opt/homebrew/bin:/usr/local/bin:$HOME/.local/bin:$PATH"
 HERE="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
+if [[ ${1:-} == --single ]]; then
+  shift
+  node=${1#setup-}
+  node=${node%.sh}
+  shift
+  code=0
+  bash "$HERE/setup.sh" "$node" "$@" || code=$?
+  status=OK; color=32
+  if (( code )); then status=FAILED; color=31; fi
+  if [[ -t 2 && -z ${NO_COLOR+x} ]]; then
+    printf '\033[96m[%s]\033[0m \033[%sm%s\033[0m\n' "$node" "$color" "$status" >&2
+  else
+    printf '[%s] %s\n' "$node" "$status" >&2
+  fi
+  exit "$code"
+fi
 [[ $(id -u) != 0 ]] || { echo 'Run as your normal login user, not root.' >&2; exit 1; }
 entry="$HERE/manage.py"
 offline=

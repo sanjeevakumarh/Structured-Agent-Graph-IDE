@@ -14,6 +14,7 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent / 'common'))
 from inventory import gateway, members, profiles
 from modes import ssh_command
+from parallel_modes import display
 
 MODE = 'video-abliterated'
 
@@ -49,16 +50,21 @@ def choose_worker(requested):
             continue
         if configs[node].get('modes', {}).get(MODE, {}).get('runtime') != 'comfyui':
             continue
-        ssh, cd = ssh_command(node)
-        probe = subprocess.run([*ssh, 'systemctl is-active --quiet local-ai-media.service && '
-                                'cat ~/inference/config/mode-state.json ~/inference/config/media-verified.json'],
-                               capture_output=True, text=True)
-        if probe.returncode:
-            continue
-        state, end = json.JSONDecoder().raw_decode(probe.stdout.lstrip())
-        if state.get('mode') == MODE:
-            base = Path(json.loads(probe.stdout.lstrip()[end:])['base']).as_posix()
-            return node, ssh, cd, base
+        try:
+            ssh, cd = ssh_command(node)
+            probe = subprocess.run([*ssh, 'systemctl is-active --quiet local-ai-media.service && '
+                                    'cat ~/inference/config/mode-state.json ~/inference/config/media-verified.json'],
+                                   capture_output=True, text=True)
+            if probe.returncode:
+                display(node, 'SKIPPED', probe.stderr.strip() or 'media service unavailable')
+                continue
+            state, end = json.JSONDecoder().raw_decode(probe.stdout.lstrip())
+            if state.get('mode') == MODE:
+                base = Path(json.loads(probe.stdout.lstrip()[end:])['base']).as_posix()
+                return node, ssh, cd, base
+            display(node, 'SKIPPED', 'different mode')
+        except (OSError, ValueError, RuntimeError, KeyError) as error:
+            display(node, 'FAILED', str(error))
     raise ValueError(f'No eligible worker serving {MODE}. Check cluster-mode status.')
 
 
@@ -77,7 +83,17 @@ def main():
     local = folder / f'{run_id}.mp4'
     print(f'Worker: {node}\nWorker movie: {remote}/final-21s.mp4\nWindows movie: {local}', flush=True)
     if args.preview:
+        display(node, 'PREVIEW', 'render')
         return
+    try:
+        render_project(files, ssh, cd, base, remote, local)
+    except (OSError, subprocess.CalledProcessError) as error:
+        display(node, 'FAILED', str(error))
+        raise
+    display(node, 'OK', str(local))
+
+
+def render_project(files, ssh, cd, base, remote, local):
     subprocess.run([*ssh, 'umask 077 && mkdir -p ' + shlex.quote(base + '/projects') +
                     ' && mkdir ' + shlex.quote(remote)], check=True)
     scp = ['scp', *ssh[1:-1]]

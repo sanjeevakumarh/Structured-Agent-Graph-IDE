@@ -1,6 +1,7 @@
 """Version the release commit at its baseline and count subsequent first-parent commits."""
 from pathlib import Path
 import subprocess
+import sys
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -32,5 +33,29 @@ def version(root=ROOT):
     return f'{major}.{minor}.{patch + int(count.stdout)}'
 
 
+def fast_forward(root, expected=None):
+    """Fast-forward the current tracking branch, preserving ignored and local files."""
+    def git(*args):
+        result = subprocess.run(['git', '-C', str(root), *args], capture_output=True, text=True)
+        if result.returncode:
+            raise ValueError(result.stderr.strip() or 'git ' + args[0] + ' failed')
+        return result.stdout.strip()
+
+    git('fetch')
+    upstream = git('rev-parse', '--verify', '@{upstream}')
+    if expected and upstream != expected:
+        raise ValueError('upstream commit differs from controller; check the tracked branch and retry')
+    git('merge', '--ff-only', '--no-autostash', '--no-overwrite-ignore', upstream)
+    if git('rev-parse', 'HEAD') != upstream:
+        raise ValueError('checkout has local commits ahead of upstream')
+    return upstream
+
+
 if __name__ == '__main__':
-    print('local-ai-cluster v' + version())
+    if sys.argv[1:2] == ['--pull']:
+        try:
+            print(fast_forward(Path.cwd(), *sys.argv[2:]))
+        except ValueError as error:
+            sys.exit(str(error))
+    else:
+        print('local-ai-cluster v' + version())

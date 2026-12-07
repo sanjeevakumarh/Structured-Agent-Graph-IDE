@@ -11,4 +11,4 @@ esac
 [[ -n ${2:-} && $2 != -* ]] || { echo "$1 requires a mode" >&2; exit 2; }
 mode=$2
 shift 2
-exec bash common/setup.sh --modes cluster --parallel --suite "$suite" --profile "$mode" "$@"
+exec bash ./cluster-mode.sh "$mode" --suite "$suite" "$@"

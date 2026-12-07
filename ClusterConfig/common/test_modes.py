@@ -90,6 +90,31 @@ class ModesTests(unittest.TestCase):
                 m.cluster(args, fixtures.NODES)
             self.assertIn(fixtures.CUDA, [call.args[0].node for call in remote.call_args_list])
 
+    def test_setup_failure_is_local_and_gateway_runs_last(self):
+        import cluster_admin as admin
+        nodes = fixtures.NODES.copy()
+        router = fixtures.GATEWAY
+        names = [fixtures.XPU, router, fixtures.CUDA, fixtures.AMD]
+        batches = []
+
+        def check_version(node, **kwargs):
+            if node == fixtures.XPU:
+                raise RuntimeError('offline')
+
+        def run(jobs, **kwargs):
+            batches.append([job.node for job in jobs])
+            return {job.node: ('FAILED', 'installer failed') if job.node == fixtures.CUDA
+                    else ('OK', '') for job in jobs}
+
+        with patch.object(sys, 'argv', ['admin', 'setup']), patch.object(sys, 'platform', 'win32'), patch.object(
+                admin, 'enabled_members', return_value=dict.fromkeys(names)), patch.object(admin, 'profiles',
+                return_value=nodes), patch.object(admin, 'prepare', side_effect=check_version), patch.object(
+                admin, 'call', return_value=b'sk-' + b'x' * 32), patch.object(admin, 'run_group', side_effect=run), contextlib.redirect_stdout(io.StringIO()) as output:
+            self.assertEqual(admin.main(), 1)
+        self.assertEqual(batches, [[fixtures.CUDA, fixtures.AMD], [router]])
+        for node, result in [(fixtures.XPU, 'FAILED'), (fixtures.CUDA, 'FAILED'), (fixtures.AMD, 'OK'), (router, 'OK')]:
+            self.assertIn(f'[{node}] {result}', output.getvalue())
+
     def test_parallel_switch_finishes_healthy_worker_after_ssh_failure(self):
         import yaml
         nodes = fixtures.NODES.copy()

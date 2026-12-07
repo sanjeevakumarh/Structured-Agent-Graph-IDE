@@ -5,16 +5,20 @@ The Mac mini is the gateway (LiteLLM on port 4001) and must stay on. Gmini, P520
 ## Quickstart
 
 **1. Prepare each machine (once).**
-- Put the same commit of this repo on every machine (`git pull --ff-only`). Setup refuses to run if a node's version differs from the controller's.
+- Clone the repo on each machine once. For pull-and-setup, each checkout needs a tracking branch and read access to its Git remote.
 - Install the GPU driver, Tailscale, curl, and Python 3.9+ with PyYAML (or uv). The Mac also needs uv and Ollama.
 - On the controller, copy `config/cluster.example.json` to `config/cluster.local.json`, then set the SSH target for each node and the remote checkout path. The controller needs passwordless SSH to every node.
 - For video workers, set `media_storage` in `config/<node>.yaml` to private storage that isn't synced to the cloud.
 
-**2. Set up.** From Windows:
-```powershell
-.\cluster.ps1 setup
-```
-On Mac, use `./cluster.sh setup`. Setup checks each selected checkout, attempts each eligible worker, then sets up the Mac, and distributes the shared key. To set up a single machine instead, run `./setup-<node>.sh` on it (workers first, the Mac last). Add `--dry-run` to preview. The first setup deletes the legacy paths listed under `legacy_cleanup` in that node's YAML, so review them first.
+**2. Pull and set up the whole cluster from one terminal.**
+
+| Windows PowerShell | Mac mini |
+|---|---|
+| `.\cluster.ps1 setup -Pull` | `./cluster.sh setup --pull` |
+
+This fast-forwards the controller and the Mac inventory, updates each enabled worker to the controller commit, and runs its `setup-<node>.sh`. Workers run in parallel and the Mac installer runs last. Check **Node results** for any node that needs attention. Sudo and first-time review prompts appear in the controller terminal.
+
+Omit the pull option to set up the current checkouts. To set up only the machine you are on, use `./setup-<node>.sh`. Its `--dry-run` previews the operation. First setup can delete the legacy paths in the node YAML under `legacy_cleanup`; review those paths first.
 
 During first setup, workers configured for media review prompt you to inspect their sample clips through the worker’s ComfyUI tunnel.
 
@@ -43,7 +47,7 @@ The modes are `general`, `general-abliterated`, `video` and `video-abliterated`.
 
 | When | Do |
 |---|---|
-| After a code change | Run `git pull --ff-only` on the controller, the Mac and every node, then `.\cluster.ps1 setup`. |
+| After a code change | Run `.\cluster.ps1 setup -Pull` or `./cluster.sh setup --pull`. Git keeps nonconflicting local edits and refuses a conflicting update, including an incoming file that would overwrite an ignored personal file. |
 | After a catalog edit | With workers idle, run `.\cluster.ps1 setup -SyncCatalog`. Then commit the catalog. |
 | Daily check | `.\cluster.ps1 health`. `DEGRADED` means the gateway is up but a backend isn't. |
 | Test a mode | `.\cluster.ps1 SmokeTest MODE`. The mode stays active afterwards. |
@@ -110,3 +114,35 @@ Set `media_review_required: true` in a worker YAML when its accelerator needs a 
 - `bash common/setup.sh --modes --help` lists provisioning and diagnostic actions.
 
 Open hardware and model checks are in [TODO.md](TODO.md).
+
+## Script inventory
+
+| Operator command | Purpose |
+|---|---|
+| `cluster.ps1`, `cluster.sh` | Whole-cluster setup, health, smoke tests and calibration. |
+| `cluster-mode.ps1`, `cluster-mode.sh` | Switch modes or show status for enabled nodes or one selected node. |
+| `setup-gmini.sh`, `setup-p520.sh`, `setup-z820.sh`, `setup-nano.sh`, `setup-ventunoq.sh`, `setup-macmini.sh` | Run setup or maintenance on the named machine. Each forwards its filename and arguments to the same implementation. |
+| `setup-os-maintenance.sh` | Run local Linux package maintenance or install/remove its daily systemd timer. |
+| `video/render.ps1` | Render a Windows project folder and retrieve the finished movie. |
+
+| Supporting script | Purpose |
+|---|---|
+| `common/setup.sh` | Select Python or uv and dispatch node, controller and mode commands. |
+| `common/cluster_admin.py` | Coordinate checkout updates, worker keys, cluster setup and health. |
+| `common/inventory.py` | Resolve membership, runtimes and mode/model assignments from YAML. |
+| `common/modes.py` | Stage catalogs and media, check readiness and switch worker services. |
+| `common/parallel_modes.py` | Run concurrent SSH sessions, route prompts and print per-node results. |
+| `common/manage.py` | Implement node installation, service lifecycle, models and diagnostics. |
+| `common/seed.py` | Retire configured legacy assets and build the managed baseline. |
+| `common/setup_state.py` | Fingerprint installed components for incremental setup. |
+| `common/release.py` | Compute the release revision and fast-forward a checkout. |
+| `common/edge.py` | Manage and inspect native Ollama and GenieX runtimes. |
+| `common/calibrate.py` | Measure llama.cpp model and context settings. |
+| `common/suites.py` | Run mode-scoped smoke tests and calibration. |
+| `common/video_suite.py` | Build Wan workflows and measure short ComfyUI renders. |
+| `video/project.py` | Select a worker, stage project inputs and fetch the movie. |
+| `video/worker.py` | Generate photo shots and assemble the MP4 on the worker. |
+| `common/profile_fixtures.py` | Resolve example nodes by capability for offline tests. |
+| `common/test_modes.py`, `common/test_workload_suites.py` | Test switching, orchestration and workload suites. |
+| `common/test_manage.py`, `common/test_gateway_lifecycle.py` | Test node management and gateway service transitions. |
+| `common/test_edge.py`, `common/test_calibrate.py` | Test edge runtimes and calibration. |

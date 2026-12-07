@@ -20,6 +20,16 @@ case "${1:-}" in
   *) usage >&2; exit 2 ;;
 esac
 if (( $# > 1 )); then usage >&2; exit 2; fi
+maintenance_result() {
+  local code=$? status=OK color=32
+  if (( code )); then status=FAILED; color=31; fi
+  if [[ -t 2 && -z ${NO_COLOR+x} ]]; then
+    printf '\033[96m[%s]\033[0m \033[%sm%s\033[0m\n' "$HOSTNAME" "$color" "$status" >&2
+  else
+    printf '[%s] %s\n' "$HOSTNAME" "$status" >&2
+  fi
+}
+trap maintenance_result EXIT
 if (( EUID != 0 )); then echo "Run with sudo." >&2; exit 1; fi
 
 case "${1:-}" in

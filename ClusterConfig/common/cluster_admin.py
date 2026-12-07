@@ -13,7 +13,7 @@ from types import SimpleNamespace
 from inventory import gateway, profiles
 from modes import REPO, enabled_members, ssh_command
 from parallel_modes import display, run_group
-from release import version
+from release import fast_forward, version
 
 
 def transport(node, router, command):
@@ -32,7 +32,14 @@ def call(node, router, command, data=None):
     return result.stdout
 
 
-def prepare(node, router, expected, catalog):
+def pull_node(node, router, revision):
+    # Use the controller's updater so older worker checkouts can bootstrap.
+    call(node, router, shlex.join(['python3', '-', '--pull', revision]), (REPO / 'common/release.py').read_bytes())
+
+
+def prepare(node, router, expected, catalog, revision=None):
+    if revision and node != router:
+        pull_node(node, router, revision)
     setup = shlex.join(['bash', 'common/setup.sh', node])
     if expected not in call(node, router, setup + ' --version').splitlines():
         raise ValueError('checkout version differs from controller; update this checkout')
@@ -41,7 +48,7 @@ def prepare(node, router, expected, catalog):
         call(node, router, 'test -f config/cluster-models.yaml && bash common/setup.sh --receive-catalog ' + blob, payload)
 
 
-def prepare_nodes(nodes, router, outcomes, sync_catalog):
+def prepare_nodes(nodes, router, outcomes, sync_catalog, revision=None):
     expected = ('local-ai-cluster v' + version()).encode()
     catalog = None
     if sync_catalog:
@@ -59,7 +66,7 @@ def prepare_nodes(nodes, router, outcomes, sync_catalog):
                     except (OSError, ValueError, RuntimeError, KeyError) as error:
                         outcomes[pending[future]] = ('FAILED', str(error))
 
-    phase(nodes, partial(prepare, router=router, expected=expected, catalog=catalog))
+    phase(nodes, partial(prepare, router=router, expected=expected, catalog=catalog, revision=revision))
     if router not in nodes:
         phase([router], partial(prepare, router=router, expected=expected, catalog=None))
     workers = [n for n in nodes if n not in outcomes and nodes[n].get('runtime') == 'llama-swap']
@@ -86,30 +93,41 @@ def prepare_nodes(nodes, router, outcomes, sync_catalog):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('action', choices=['health', 'setup'])
+    parser.add_argument('--pull', action='store_true')
+    parser.add_argument('--controller-revision', help=argparse.SUPPRESS)
     parser.add_argument('--yes', action='store_true')
     parser.add_argument('--sync-catalog', action='store_true')
     parser.add_argument('--node')
     args = parser.parse_args()
+    if args.action == 'setup' and args.node:
+        parser.error('use the node setup script for individual setup')
+    if args.sync_catalog and args.action != 'setup':
+        parser.error('--sync-catalog requires setup')
+    if args.pull and args.action != 'setup':
+        parser.error('--pull requires setup')
+    if args.pull and not args.controller_revision:
+        revision = fast_forward(REPO)
+        # Load the updated controller code before discovering or contacting workers.
+        return subprocess.call([sys.executable, str(REPO / 'common/cluster_admin.py'), *sys.argv[1:],
+                                '--controller-revision', revision])
     specs = profiles()
     router = gateway(specs)
+    if args.pull and sys.platform != 'darwin':
+        pull_node(router, router, args.controller_revision)
     names = enabled_members(specs)
     if args.node:
         if args.node not in names:
             parser.error('node is outside the enabled inventory')
-        if args.action == 'setup':
-            parser.error('use the node setup script for individual setup')
         names = {args.node: names[args.node]}
-    if args.sync_catalog and args.action != 'setup':
-        parser.error('--sync-catalog requires setup')
     outcomes = {}
     installing = args.action == 'setup'
     if installing and names:
-        prepare_nodes({n: specs[n] for n in names}, router, outcomes, args.sync_catalog)
+        prepare_nodes({n: specs[n] for n in names}, router, outcomes, args.sync_catalog, args.controller_revision)
     jobs = []
     for node in names:
         if node in outcomes:
             continue
-        args_list = ['bash', 'common/setup.sh', node, '--install' if installing else '--health']
+        args_list = ['bash', f'./setup-{node}.sh'] if installing else ['bash', 'common/setup.sh', node, '--health']
         if installing and args.yes:
             args_list.append('--yes')
         cmd = 'export LC_ALL=C SYSTEMD_COLORS=0 SYSTEMD_PAGER=cat; ' + shlex.join(args_list)

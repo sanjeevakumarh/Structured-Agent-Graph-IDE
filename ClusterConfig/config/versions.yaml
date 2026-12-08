@@ -1,5 +1,5 @@
 # Candidate releases, not hardware-certified. Change in a Git branch and benchmark.
-llama_cpp: b12777
+llama_cpp: b13056
 llama_swap: v277
 litellm: '1.111.0'
 python: '3.12'
@@ -12,16 +12,16 @@ media_uv:
 # Published release asset hashes; update together with llama_cpp.
 assets:
   vulkan:
-    - file: llama-b12777-bin-ubuntu-vulkan-x64.tar.gz
-      sha256: 0be67270f29c5c6c4799aa33cb051b1827f380409f0fa6070de62fc845890f7b
+    - file: llama-b13056-bin-ubuntu-vulkan-x64.tar.gz
+      sha256: 8ae0a8c0fade506ed1a33785a7de10662dc323a23b7d61be66a5f01f79e5b186
   cuda:
-    - file: llama-b12777-bin-ubuntu-cuda-12.8-x64.tar.gz
-      sha256: 391bff07688d6295bb1190cef3124483f884f4037047a4d15ead97f04cdae173
-    - file: cudart-llama-b12777-bin-ubuntu-cuda-12.8-x64.tar.gz
-      sha256: 756abf77236139746d88830646460fe9c03ae57d134ef4d630536cbccf314b05
+    - file: llama-b13056-bin-ubuntu-cuda-12.8-x64.tar.gz
+      sha256: aded859cd02d2a5d3f3b55373087c2176ba2ae7ec9c2a6dec35d23d64943cd51
+    - file: cudart-llama-b13056-bin-ubuntu-cuda-12.8-x64.tar.gz
+      sha256: 9288e401a94b025bf1d4e3b7deb97d64b0f3c4d142fd5f9068511c77e44bff6a
   sycl:
-    - file: llama-b12777-bin-ubuntu-sycl-fp16-x64.tar.gz
-      sha256: 7b81a58e1e6bd148a10ba57971b909a6aa360f320edc0427e9fd644235673cdc
+    - file: llama-b13056-bin-ubuntu-sycl-fp16-x64.tar.gz
+      sha256: 62812f6f5f6a2d23f3731b2d1aad3ce06f599e5e8d623582287ef1a420ca5bb6
 # Only used when edge CLI is missing; existing compatible vendor installs are reused.
 ollama: '0.40.16'
 geniex: v0.9.3

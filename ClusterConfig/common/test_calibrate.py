@@ -29,7 +29,7 @@ class CalibrationTests(unittest.TestCase):
         self.assertTrue(all(k.startswith(v['node'] + '/') for k,v in routes.items()))
         self.assertNotIn(f'{fixtures.AMD}/qwen3.5-122b-a10b-q4_k_m', routes)
         cfg['nodes'].append(fixtures.OLLAMA)
-        cfg['aliases'] = {'coder-deep': f'{fixtures.AMD}/qwen3-coder-next-80b-q4_k_m'}
+        cfg['aliases'] = {'coder-deep': next(iter(fixtures.NODES[fixtures.AMD]['models']))}
         routes = m.gateway_routes(cfg, m.REPO / 'config')
         self.assertEqual(routes[f'{fixtures.OLLAMA}/qwen3.5-4b']['model'], 'qwen3.5:4b')
         self.assertEqual(routes['coder-deep']['node'], fixtures.AMD)

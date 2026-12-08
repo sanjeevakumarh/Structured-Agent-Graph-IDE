@@ -210,6 +210,7 @@ class ModesTests(unittest.TestCase):
                 cfg = Path(tmp)
                 c = Mock(active=cfg / 'active', cfg=cfg, native=cfg / 'native', v={'version': 'test'})
                 c.c = fixtures.NODES[node]
+                c.runtime = cfg / 'new-runtime'
                 c.a.dry_run = False
                 c.service_path.return_value = cfg / 'unit'
                 for path in (c.active, c.native, c.service_path(), cfg / 'seed-complete.json', cfg / 'worker.key'):
@@ -217,6 +218,7 @@ class ModesTests(unittest.TestCase):
                 groups = dict.fromkeys(['standard', 'abliterated', 'media-runtime'] + ['bundle/' + b for mode in c.c['modes'].values() for b in mode.get('bundles', [])], 'fingerprint')
                 with patch.object(m, 'check_media_review'), patch.object(m, 'components', return_value=groups), patch.object(m, 'write'), patch.object(m, 'ROOT', cfg), patch.object(m, 'prepare_gpu_probe'), patch.object(m, 'active', side_effect=[True, False, False, False]), patch.object(m, 'check_llm_requests') as activity, patch.object(m, 'gpu_free'), patch.object(m, 'run') as run, patch.object(m, 'provision_catalog') as provision, patch.object(m, 'validate_catalog') as validation, patch.object(m, 'media_uv', return_value='managed-uv') as resolve_uv, patch.object(m, 'provision_media') as media, patch.object(m, 'verify_media'), patch.object(m, 'media_ready') as ready, patch.object(m, 'download_media') as bundles:
                     m.setup_worker(c)
+                    c.install_worker.assert_called_once_with()
                     activity.assert_called_once_with(c.endpoint, c.key('worker'))
                     c.reconcile.assert_not_called()
                     self.assertEqual([call.args[1] for call in provision.call_args_list], ['standard', 'abliterated'])

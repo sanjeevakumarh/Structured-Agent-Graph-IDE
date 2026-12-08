@@ -140,7 +140,7 @@ class SafetyTests(unittest.TestCase):
         self.assertTrue(external.exists())
 
     def test_source_change_changes_identity(self):
-        spec = self.c.desired[f'{fixtures.AMD}/qwen3-coder-next-80b-q4_k_m']
+        spec = self.c.desired[next(iter(self.c.desired))]
         changed = {'source': dict(spec['source'], digest='0' * 64), 'context': spec['context']}
         self.assertNotEqual(m.model_id(spec), m.model_id(changed))
         self.assertEqual(m.model_id(spec), m.model_id(dict(spec, context=65536)))
@@ -207,13 +207,13 @@ class SafetyTests(unittest.TestCase):
         from types import SimpleNamespace
         with patch.object(m, 'run', return_value=SimpleNamespace(stdout='load_tensors: offloaded 20/40 layers to GPU')):
             with self.assertRaisesRegex(RuntimeError, 'below target'):
-                self.c.check_gpu_offload('2026-11-27 00:00:00', f'{fixtures.AMD}/qwen3-coder-next-80b-q4_k_m')
+                self.c.check_gpu_offload('2026-11-27 00:00:00', next(iter(self.c.desired)))
         with patch.object(m, 'run', return_value=SimpleNamespace(stdout='load_tensors: offloaded 40/40 layers to GPU')):
-            self.c.check_gpu_offload('2026-11-27 00:00:00', f'{fixtures.AMD}/qwen3-coder-next-80b-q4_k_m')
+            self.c.check_gpu_offload('2026-11-27 00:00:00', next(iter(self.c.desired)))
 
     def test_native_model_log_independent_of_journal(self):
         c=self.c
-        alias=f'{fixtures.AMD}/qwen3-coder-next-80b-q4_k_m'
+        alias=next(iter(self.c.desired))
         c.cfg.mkdir(parents=True,exist_ok=True)
         c.model_log(alias).write_text('load_tensors: offloaded 49/49 layers to GPU')
         with patch.object(m,'run') as run:

@@ -470,6 +470,9 @@ def setup_worker(c):
         run('sudo', 'systemctl', 'stop', previous)
     try:
         gpu_free()
+        # A pin change selects a new versioned binary directory on existing workers.
+        if catalogs and not c.runtime.exists():
+            c.install_worker()
         for catalog in catalogs:
             if catalog in changed:
                 provision_catalog(node, catalog)

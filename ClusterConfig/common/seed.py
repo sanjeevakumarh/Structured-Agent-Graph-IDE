@@ -96,6 +96,9 @@ def clear_generated(c, first):
     for path in c.bin.iterdir():
         if owned(path) and (first or path.name not in keep):
             safe_tree(path); remove_owned(path)
+    # Normal first-time setup retires managed weights after all mode catalogs pass.
+    if getattr(c.a, 'action', 'install') == 'install':
+        return
     for path in c.obsolete():
         safe_tree(path); say('REMOVE obsolete managed ' + str(path)); remove_owned(path)
 

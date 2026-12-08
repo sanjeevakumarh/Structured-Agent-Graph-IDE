@@ -386,6 +386,83 @@ def validate_catalog(node, catalog, quiesced, profile):
     print('Compatibility passed; services left off. Review samples separately before enabling overlay.')
 
 
+def prune_worker_models(c, bundles, preview=False):
+    """Only reclaim project-owned assets outside this node's configured modes."""
+    from manage import model_id, owned, remove_owned
+    from seed import safe_tree
+
+    if c.models.exists():
+        require(c.models.resolve() == c.models, 'Unexpected managed model store symlink')
+        keep = {model_id(spec) for spec in (*c.desired.values(), *catalog_models(c).values())}
+        for folder in sorted(c.models.iterdir()):
+            if folder.name not in keep and owned(folder):
+                safe_tree(folder)
+                print(f'{"Would remove" if preview else "Removing"} retired model {folder}', flush=True)
+                if not preview:
+                    remove_owned(folder)
+
+    install = c.cfg / 'media-install.json'
+    if not install.is_file():
+        return
+    info = read(install)
+    require(info['node'] == c.c['node'], 'Media receipt belongs to another worker')
+    base = private_path(info['base'])
+    receipt = base / 'verified-files.json'
+    if not receipt.is_file():
+        return
+    require(not receipt.is_symlink(), 'Unexpected media receipt symlink')
+    verified = read(receipt)
+    keep = {item['destination'] for item in manifest()['models'] if set(item['bundles']).intersection(bundles)}
+    for name in sorted(verified.keys() - keep):
+        target = base / 'models' / name
+        require(target.is_absolute() and target.resolve() == target and target.is_relative_to(base / 'models')
+                and not Path(name).is_absolute() and '..' not in Path(name).parts,
+                'Unsafe path in managed media receipt')
+        if target.exists() and (not target.is_file() or file_stamp(target) != verified[name][1]):
+            print(f'Keeping modified media file {target}')
+            continue
+        print(f'{"Would remove" if preview else "Removing"} retired media model {target}', flush=True)
+        if preview:
+            continue
+        views = base / 'bundles'
+        require(views.resolve() == views, 'Unexpected media bundles symlink')
+        for view in views.iterdir() if views.is_dir() else ():
+            link = view / name
+            if (view.is_dir() and not view.is_symlink() and (view / '.verified.json').is_file()
+                    and link.parent.resolve() == link.parent and link.is_symlink() and link.resolve() == target):
+                link.unlink()
+        target.unlink(missing_ok=True)
+        del verified[name]
+        write(receipt, verified)
+
+
+def select_language_models(c, prepared, aliases):
+    require(aliases and set(aliases) <= prepared['models'].keys(), 'Provision missing models in selected catalog')
+    prepared['models'] = {alias: prepared['models'][alias] for alias in aliases}
+    if 'routing' in prepared:
+        from manage import model_groups
+        groups = [[a for a in group if a in aliases] for group in c.c.get('resident_groups', [])]
+        prepared['routing']['router']['settings']['groups'] = model_groups(aliases, [g for g in groups if len(g) > 1])
+
+
+def setup_native(c):
+    """Render the recorded language mode from the newly staged catalog."""
+    import yaml
+    path = c.cfg / 'mode-state.json'
+    state = read(path) if path.is_file() else {}
+    selected = c.c['modes'].get(state.get('mode'), {})
+    if selected.get('runtime') != 'llm':
+        selected = {}
+    catalog = selected.get('catalog', state.get('catalog', 'standard'))
+    if catalog not in {s.get('catalog') for s in c.c['modes'].values()}:
+        catalog = 'standard'
+    require(catalog in ('standard', 'abliterated'), 'Unknown installed catalog')
+    prepared = yaml.safe_load((c.cfg / 'catalogs' / (catalog + '.yaml')).read_bytes())
+    if selected:
+        select_language_models(c, prepared, selected['models'])
+    return yaml.safe_dump(prepared, sort_keys=False).encode()
+
+
 def setup_worker(c):
     """Prepare configured modes under the caller's management lock."""
     node = c.c['node']
@@ -394,6 +471,7 @@ def setup_worker(c):
     bundles = dict.fromkeys(b for s in selections.values() if s['runtime'] == 'comfyui' for b in s['bundles'])
     print(f"{node}: prepare catalogs {list(catalogs)} and media bundles {list(bundles)}", flush=True)
     if c.a.dry_run:
+        prune_worker_models(c, bundles, preview=True)
         return
     fresh = not (c.cfg / 'seed-complete.json').is_file()
     if not (c.cfg / 'worker.key').exists():
@@ -432,6 +510,22 @@ def setup_worker(c):
                     pending_reviews[bundle] = selection
         if pending_reviews:
             require(sys.stdin.isatty(), 'Run node setup in an interactive terminal to review the first renders')
+    recorded_path = c.cfg / 'mode-state.json'
+    recorded = read(recorded_path) if recorded_path.is_file() else {}
+    media_selection = selections.get(recorded.get('mode'), {})
+    env_path = c.cfg / 'media.env'
+    old_env = env_path.read_bytes() if env_path.is_file() else None
+    new_env = None
+    if media_selection.get('runtime') == 'comfyui':
+        bundle, = media_selection['bundles']
+        view = private_path(c.c['media_storage']) / 'bundles' / bundle
+        new_env = ('MEDIA_MODELS=' + unit_quote(view) + '\n').encode()
+        if old_env != new_env:
+            changed.add('bundle/' + bundle)
+    elif recorded.get('bundle') and recorded['bundle'] not in bundles and active(MEDIA):
+        raise RuntimeError('Active media mode was removed; switch to a configured mode and rerun setup')
+    if not changed and c.native.read_bytes() != setup_native(c):
+        changed.update(catalogs)
     if not pending_reviews and not changed and (not bundles or (c.cfg / 'media.env').is_file()):
         llm, media = active(LLM), active(MEDIA)
         require(not (llm and media), 'Conflicting accelerator services')
@@ -445,6 +539,7 @@ def setup_worker(c):
         else:
             changed.update(before)
         if not changed:
+            prune_worker_models(c, bundles)
             if saved.get('commit') != checkout['commit']:
                 write(cache, dict(checkout, components=before))
             print(f"{node}: setup current at {checkout['commit']}; verified installed files")
@@ -466,6 +561,7 @@ def setup_worker(c):
     require(not (llm and media), 'Conflicting accelerator services')
     idle(llm, media, c.endpoint, c.key('worker'))
     previous = LLM if llm else MEDIA if media else None
+    old_native = c.native.read_bytes()
     if previous:
         run('sudo', 'systemctl', 'stop', previous)
     try:
@@ -476,6 +572,9 @@ def setup_worker(c):
         for catalog in catalogs:
             if catalog in changed:
                 provision_catalog(node, catalog)
+        if new_env is not None and old_env != new_env:
+            from manage import atomic
+            atomic(env_path, new_env)
         if bundles and (refresh or 'media-runtime' in changed or any('bundle/' + b in changed for b in bundles)):
             if install.is_file():
                 repair_media_unit(install, Path('/etc/systemd/system') / MEDIA, node,
@@ -510,6 +609,8 @@ def setup_worker(c):
                         run('sudo', 'systemctl', 'stop', MEDIA)
             finally:
                 atomic(env, original)
+        from manage import atomic
+        atomic(c.native, setup_native(c))
         # Exercise the installed language service once, then release the probe's model.
         run('sudo', 'systemctl', 'start', LLM)
         try:
@@ -517,6 +618,15 @@ def setup_worker(c):
             c.liveness(quick_worker=True)
         finally:
             run('sudo', 'systemctl', 'stop', LLM)
+    except BaseException:
+        from manage import atomic
+        atomic(c.native, old_native)
+        if new_env is not None and old_env != new_env:
+            if old_env is None:
+                env_path.unlink(missing_ok=True)
+            else:
+                atomic(env_path, old_env)
+        raise
     finally:
         if previous:
             require(not active(LLM) and not active(MEDIA), 'Unexpected accelerator owner after setup')
@@ -532,6 +642,9 @@ def setup_worker(c):
             c.wait_ready()
     after = components(c, catalogs, bundles)
     require(all(after.values()), 'Setup finished with missing staged files')
+    if new_env is not None and recorded.get('bundle') != media_selection['bundles'][0]:
+        write(recorded_path, dict(recorded, bundle=media_selection['bundles'][0]))
+    prune_worker_models(c, bundles)
     write(cache, dict(checkout, components=after))
     print(f"{node}: prepared {', '.join(selections)}")
 
@@ -682,13 +795,7 @@ def switch(node, mode, catalog, quiesced, profile=None):
             require(config.is_file(), f'On {node}, run: bash common/setup.sh --modes provision-catalog --node {node} --catalog {catalog}')
             prepared = yaml.safe_load(config.read_bytes())
         if selected:
-            aliases = selected['models']
-            require(aliases and set(aliases) <= prepared['models'].keys(), 'Provision missing models in selected catalog')
-            prepared['models'] = {alias: prepared['models'][alias] for alias in aliases}
-            if 'routing' in prepared:
-                from manage import model_groups
-                groups = [[a for a in group if a in aliases] for group in c.c.get('resident_groups', [])]
-                prepared['routing']['router']['settings']['groups'] = model_groups(aliases, [g for g in groups if len(g) > 1])
+            select_language_models(c, prepared, selected['models'])
     if mode == 'video':
         proof = read(ROOT / 'config/media-verified.json')
         require(proof['node'] == node and proof['manifest'] == digest(REPO / 'config/profiles/media.yaml') and proof['unit'] == digest(Path('/etc/systemd/system') / MEDIA), 'Media validation missing/stale')

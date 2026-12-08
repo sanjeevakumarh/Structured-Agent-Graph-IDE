@@ -216,8 +216,26 @@ class ModesTests(unittest.TestCase):
                 for path in (c.active, c.native, c.service_path(), cfg / 'seed-complete.json', cfg / 'worker.key'):
                     path.touch()
                 groups = dict.fromkeys(['standard', 'abliterated', 'media-runtime'] + ['bundle/' + b for mode in c.c['modes'].values() for b in mode.get('bundles', [])], 'fingerprint')
-                with patch.object(m, 'check_media_review'), patch.object(m, 'components', return_value=groups), patch.object(m, 'write'), patch.object(m, 'ROOT', cfg), patch.object(m, 'prepare_gpu_probe'), patch.object(m, 'active', side_effect=[True, False, False, False]), patch.object(m, 'check_llm_requests') as activity, patch.object(m, 'gpu_free'), patch.object(m, 'run') as run, patch.object(m, 'provision_catalog') as provision, patch.object(m, 'validate_catalog') as validation, patch.object(m, 'media_uv', return_value='managed-uv') as resolve_uv, patch.object(m, 'provision_media') as media, patch.object(m, 'verify_media'), patch.object(m, 'media_ready') as ready, patch.object(m, 'download_media') as bundles:
-                    m.setup_worker(c)
+                with contextlib.ExitStack() as stack:
+                    stack.enter_context(patch.object(m, 'check_media_review'))
+                    stack.enter_context(patch.object(m, 'components', return_value=groups))
+                    stack.enter_context(patch.object(m, 'write'))
+                    stack.enter_context(patch.object(m, 'ROOT', cfg))
+                    stack.enter_context(patch.object(m, 'prepare_gpu_probe'))
+                    stack.enter_context(patch.object(m, 'active', side_effect=[True, False, False, False]))
+                    activity = stack.enter_context(patch.object(m, 'check_llm_requests'))
+                    stack.enter_context(patch.object(m, 'gpu_free'))
+                    run = stack.enter_context(patch.object(m, 'run'))
+                    provision = stack.enter_context(patch.object(m, 'provision_catalog'))
+                    validation = stack.enter_context(patch.object(m, 'validate_catalog'))
+                    resolve_uv = stack.enter_context(patch.object(m, 'media_uv', return_value='managed-uv'))
+                    media = stack.enter_context(patch.object(m, 'provision_media'))
+                    stack.enter_context(patch.object(m, 'verify_media'))
+                    ready = stack.enter_context(patch.object(m, 'media_ready'))
+                    bundles = stack.enter_context(patch.object(m, 'download_media'))
+                    with patch.object(m, 'prune_worker_models') as prune, patch.object(m, 'setup_native', return_value=b'new'):
+                        m.setup_worker(c)
+                    prune.assert_called_once()
                     c.install_worker.assert_called_once_with()
                     activity.assert_called_once_with(c.endpoint, c.key('worker'))
                     c.reconcile.assert_not_called()
@@ -244,16 +262,85 @@ class ModesTests(unittest.TestCase):
                 path.touch()
             groups = {'standard': 'verified'}
             (cfg / 'setup-state.json').write_text(json.dumps(dict(m.checkout_stamp(m.REPO), components=groups)))
-            with patch.object(m, 'components', return_value=groups), patch.object(m, 'active', side_effect=[True, False]), patch.object(m, 'prepare_gpu_probe') as probe, patch.object(m, 'run') as run:
+            with patch.object(m, 'prune_worker_models') as prune, patch.object(m, 'setup_native', return_value=b''), patch.object(m, 'components', return_value=groups), patch.object(m, 'active', side_effect=[True, False]), patch.object(m, 'prepare_gpu_probe') as probe, patch.object(m, 'run') as run:
                 m.setup_worker(c)
+                prune.assert_called_once()
                 c.liveness.assert_called_once()
                 probe.assert_not_called()
                 run.assert_not_called()
-            with patch.object(m, 'components', return_value={'standard': None}), patch.object(m, 'prepare_gpu_probe', side_effect=RuntimeError('permission denied')), patch.object(m, 'run') as run:
+            with patch.object(m, 'prune_worker_models') as prune, patch.object(m, 'components', return_value={'standard': None}), patch.object(m, 'prepare_gpu_probe', side_effect=RuntimeError('permission denied')), patch.object(m, 'run') as run:
                 with self.assertRaisesRegex(RuntimeError, 'permission denied'):
                     m.setup_worker(c)
                 run.assert_not_called()
+                prune.assert_not_called()
                 c.reconcile.assert_not_called()
+
+    def test_prune_uses_union_of_modes_and_ownership(self):
+        import manage
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            c = types.SimpleNamespace(models=root/'models', cfg=root/'config',
+                                      c={'node':'worker'}, desired={})
+            c.models.mkdir()
+            c.cfg.mkdir()
+            def weight(name):
+                spec = {'source': {'repo': 'test/' + name}}
+                folder = c.models / manage.model_id(spec)
+                folder.mkdir()
+                (folder/manage.MARK).write_text('local-ai-cluster\n')
+                (folder/'weight.gguf').write_bytes(b'GGUF')
+                return spec, folder
+            standard, first = weight('standard')
+            alternate, second = weight('alternate')
+            _, retired = weight('retired')
+            _, personal = weight('personal')
+            (personal/manage.MARK).unlink()
+            c.desired = {'worker/standard': standard}
+            with patch.object(m, 'catalog_models', return_value={'worker/alt': alternate}):
+                m.prune_worker_models(c, [], preview=True)
+                self.assertTrue(retired.exists())
+                m.prune_worker_models(c, [])
+                m.prune_worker_models(c, [])
+            self.assertFalse(retired.exists())
+            self.assertTrue(all((p/'weight.gguf').is_file() for p in (first,second,personal)))
+
+    def test_prune_media_requires_matching_receipt(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            c = types.SimpleNamespace(models=root/'gguf', cfg=root/'config', c={'node':'worker'})
+            c.cfg.mkdir()
+            base = root/'private'
+            store = base/'models'
+            store.mkdir(parents=True)
+            (c.cfg/'media-install.json').write_text(json.dumps({'base':str(base),'node':'worker'}))
+            records = {}
+            for name in ('shared','retired','modified','personal'):
+                f = store/name
+                f.write_bytes(b'weights')
+                if name != 'personal':
+                    records[name] = ['digest',m.file_stamp(f)]
+            (store/'modified').write_bytes(b'operator replacement')
+            receipt = base/'verified-files.json'
+            receipt.write_text(json.dumps(records))
+            with patch.object(m, 'manifest', return_value={'models':[{'destination':'shared','bundles':['a','b']}]}):
+                m.prune_worker_models(c, ['b'], preview=True)
+                self.assertTrue((store/'retired').exists())
+                m.prune_worker_models(c, ['b'])
+            self.assertFalse((store/'retired').exists())
+            self.assertNotIn('retired',m.read(receipt))
+            for name in ('shared','modified','personal'):
+                self.assertTrue((store/name).exists())
+
+    def test_setup_native_replaces_retired_alias_and_respects_recorded_mode(self):
+        import yaml
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg = Path(tmp)
+            c = types.SimpleNamespace(cfg=cfg,c={'modes':{'alternate':{
+                'runtime':'llm','catalog':'abliterated','models':['node/new']}}})
+            (cfg/'catalogs').mkdir()
+            (cfg/'catalogs/abliterated.yaml').write_text('models: {node/new: {}, node/other: {}}')
+            (cfg/'mode-state.json').write_text('{"mode":"alternate"}')
+            self.assertEqual(set(yaml.safe_load(m.setup_native(c))['models']),{'node/new'})
 
     def test_missing_media_uv_uses_verified_release(self):
         import yaml

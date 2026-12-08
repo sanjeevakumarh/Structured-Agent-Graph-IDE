@@ -20,7 +20,9 @@ This fast-forwards the controller and the Mac inventory, updates each enabled wo
 
 Omit the pull option to set up the current checkouts. To set up only the machine you are on, use `./setup-<node>.sh`. Its `--dry-run` previews the operation. First setup can delete the legacy paths in the node YAML under `legacy_cleanup`; review those paths first.
 
-During first setup, workers configured for media review prompt you to inspect their sample clips through the workerÃ¢â‚¬â„¢s ComfyUI tunnel.
+On full workers, a successful setup removes project-managed model directories and verified media weights no longer selected by any mode on that node. Use `./setup-<node>.sh --dry-run` to list retirement candidates. Setup stages replacements first, so allow disk space for both generations during the update. Mode switches keep all configured weights. Unmanaged files and private media inputs and outputs stay in place. On the Mac, setup retires unconfigured Ollama tags it recorded pulling, once unloaded. Pre-existing tags without an ownership receipt are preserved.
+
+During first setup, workers configured for media review prompt you to inspect their sample clips through the workerÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬ÃƒÂ¢Ã¢â‚¬Å¾Ã‚Â¢s ComfyUI tunnel.
 
 Use `.\cluster.ps1 health` or `./cluster.sh health` for a per-node health summary. Setup and health finish with one result per server, including unreachable workers. Both controllers use the Mac inventory.
 
@@ -61,7 +63,7 @@ sed -i '' 's/^gateway_provider:.*/gateway_provider: litellm/' config/macmini.yam
 
 An older YAML without the field defaults to Bifrost. To choose LiteLLM in that file, add `gateway_provider: litellm` at the top level. Setup stages the candidate on a temporary loopback port before replacing the existing launchd job. It checks the bearer key, anonymous rejection, aliases and local embedding route before retiring the previous managed runtime. A failed activation restores the previous configuration and service. Keep the Mac checkout and the existing keys in place.
 
-Clients keep their Tailscale address, port 4001 and gateway key. The public client surface supports model discovery, streaming chat, tools and embeddings. The launchd job runs a small authenticated HTTP listener and one private provider process. Bifrost management and system endpoints are excluded from the client surface. Worker model lifecycle and video switching stay in the cluster controller. [Bifrost setup](https://docs.getbifrost.ai/quickstart/gateway/setting-up) Â· [Authentication and system route exceptions](https://docs.getbifrost.ai/quickstart/gateway/setting-up-auth)
+Clients keep their Tailscale address, port 4001 and gateway key. The public client surface supports model discovery, streaming chat, tools and embeddings. The launchd job runs a small authenticated HTTP listener and one private provider process. Bifrost management and system endpoints are excluded from the client surface. Worker model lifecycle and video switching stay in the cluster controller. [Bifrost setup](https://docs.getbifrost.ai/quickstart/gateway/setting-up) Ãƒâ€šÃ‚Â· [Authentication and system route exceptions](https://docs.getbifrost.ai/quickstart/gateway/setting-up-auth)
 
 ## Routine and maintenance
 
@@ -127,7 +129,7 @@ Review the samples in `~/inference/config/catalogs/abliterated.compatibility.jso
 
 ### First video workflow review
 
-Set `media_review_required: true` in a worker YAML when its accelerator needs a workflow check. Setup starts the private ComfyUI service for each unreviewed bundle. Open the printed preview paths through that workerÃ¢â‚¬â„¢s SSH tunnel. Type `yes` if the clips look right. Setup saves the result and restores the previous service. Future setup runs reuse the review while the manifest and bundle match.
+Set `media_review_required: true` in a worker YAML when its accelerator needs a workflow check. Setup starts the private ComfyUI service for each unreviewed bundle. Open the printed preview paths through that workerÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬ÃƒÂ¢Ã¢â‚¬Å¾Ã‚Â¢s SSH tunnel. Type `yes` if the clips look right. Setup saves the result and restores the previous service. Future setup runs reuse the review while the manifest and bundle match.
 
 ### Find other commands
 - `./setup-<node>.sh --help` lists maintenance actions (`--seed`, `--models`, `--cleanup`, `--reset`, `--purge` and others). Some of them delete weights.

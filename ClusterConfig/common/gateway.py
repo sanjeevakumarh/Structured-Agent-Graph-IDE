@@ -176,6 +176,7 @@ def activate(c, install=True):
             verify(c, c.endpoint)
             c.liveness()
             c.configure_gateway_serve()
+            c.prune_ollama()
             return
     if install:
         c.pull_ollama()
@@ -202,6 +203,8 @@ def activate(c, install=True):
         retiring.update(json.loads(old_state).get('runtimes', []))
     retiring.discard(runtime(c).name)
     def finish():
+        if install:
+            c.prune_ollama()
         if retiring:
             atomic(retire, json.dumps(sorted(retiring)))
             for name in retiring:

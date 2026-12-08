@@ -200,6 +200,22 @@ class GatewayLifecycleTests(unittest.TestCase):
         self.assertTrue(self.loaded)
         self.assertNotIn('stop',self.events)
 
+    def test_ollama_retirement_preserves_changed_untracked_and_loaded_tags(self):
+        c = self.c
+        base = 'http://localhost:11434'
+        c.c['nodes'] = {c.a.node:{'url':base+'/v1'}}
+        c.c['routes'] = {'embedding':{'node':c.a.node,'model':'wanted'}}
+        receipt = c.cfg/'ollama-managed.json'
+        receipt.write_text(json.dumps({base:{n:'original' for n in ('wanted','retired','loaded','changed')}}))
+        current = {n:'original' for n in ('wanted','retired','loaded','personal')}
+        current['changed'] = 'replacement'
+        stats = [{'models':[{'name':n,'digest':d} for n,d in current.items()]},{'models':[{'name':'loaded'}]}]
+        with patch.object(m,'api',side_effect=stats), patch.object(m,'run') as run:
+            c.prune_ollama()
+            self.assertEqual(run.call_args.args,('ollama','rm','retired'))
+            run.assert_called_once()
+        self.assertEqual(set(json.loads(receipt.read_text())[base]),{'wanted','loaded'})
+
     def test_gateway_tailnet_uses_loopback(self):
         self.assertEqual(self.c.endpoint, 'http://127.0.0.1:4001')
         self.assertTrue(self.c.gateway_tailnet)

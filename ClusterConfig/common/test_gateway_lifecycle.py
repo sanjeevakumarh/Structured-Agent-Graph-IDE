@@ -8,6 +8,9 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch, MagicMock
 import manage as m
+import plistlib
+import shutil
+import gateway
 import seed
 
 
@@ -50,20 +53,6 @@ class GatewayLifecycleTests(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError,'bootstrap failed.*Input/output error'):
                 self.c.gateway_bootstrap()
 
-    def test_original_validation_failure_reported_without_rollback(self):
-        c=self.c;c.pull_ollama=MagicMock();c.install_gateway=MagicMock();c.render_gateway=MagicMock(return_value={'new':True})
-        c.service_active=MagicMock(return_value=False);c.stop=MagicMock();c.install_service=MagicMock();c.start=MagicMock()
-        c.liveness=MagicMock(side_effect=RuntimeError('embedding test failed'));c.gateway_failure_log=MagicMock()
-        with self.assertRaisesRegex(RuntimeError,'embedding test failed'):c.sync()
-        c.gateway_failure_log.assert_called_once();c.stop.assert_called_once();c.start.assert_called_once()
-        self.assertEqual(m.yaml.safe_load(c.native.read_text()),{'new':True})
-
-    def test_no_previous_config_backup(self):
-        c=self.c;c.native.write_text('old: yes');c.native.with_suffix('.previous.yaml').write_text('stale: yes')
-        c.pull_ollama=MagicMock();c.install_gateway=MagicMock();c.render_gateway=MagicMock(return_value={'new':True});c.service_active=MagicMock(return_value=False)
-        c.install_service=MagicMock();c.start=MagicMock();c.liveness=MagicMock();c.sync()
-        self.assertFalse(c.native.with_suffix('.previous.yaml').exists());self.assertEqual(m.yaml.safe_load(c.native.read_text()),{'new':True})
-
     def test_diagnostics_redacts_keys(self):
         c=self.c
         logs=c.root/'logs';logs.mkdir();(logs/'gateway.log').write_text(c.key('gateway'))
@@ -74,16 +63,142 @@ class GatewayLifecycleTests(unittest.TestCase):
         self.assertNotIn(c.key('worker'),report.read_text())
         self.assertIn('[REDACTED]',report.read_text())
 
-    def test_gateway_recreates_service_and_validates(self):
-        c=self.c;c.pull_ollama=MagicMock();c.install_gateway=MagicMock();c.render_gateway=MagicMock(return_value={});c.service_active=MagicMock(return_value=True)
-        c.stop=MagicMock();c.start=MagicMock();c.install_service=MagicMock();c.liveness=MagicMock();c.sync()
-        c.stop.assert_called_once();c.start.assert_called_once();c.install_service.assert_called_once();c.liveness.assert_called_once()
+    def simulate_mac(self, legacy=False):
+        c = self.c
+        c.service_path().unlink()
+        self.loaded = False
+        self.events = []
+        for key in ('worker', 'gateway'):
+            m.atomic(c.cfg / (key + '.key'), c.key(key))
+        def plist(args):
+            c.service_path().write_bytes(plistlib.dumps(dict(Label=m.LABEL, Comment='local-ai-cluster',
+                                                             ProgramArguments=args)))
+        if legacy:
+            old = c.litellm_venv
+            (old / 'bin').mkdir(parents=True)
+            m.atomic(old / m.MARK, 'local-ai-cluster\n')
+            (old / 'bin/litellm').touch()
+            plist([str(old / 'bin/litellm'), '--config', str(c.cfg / 'litellm.yaml')])
+            m.atomic(c.cfg / 'litellm.yaml', 'legacy-config')
+            m.atomic(c.active, json.dumps(dict(endpoint=c.endpoint,runtimes=[old.name])))
+            m.atomic(c.cfg / 'seed-complete.json', '{}')
+            self.loaded = True
+        def stage(c):
+            for directory, exe in [(gateway.runtime(c), gateway.executable(c)),
+                                   (gateway.shim(c),gateway.shim(c)/'bin/python')]:
+                exe.parent.mkdir(parents=True,exist_ok=True)
+                exe.touch()
+                m.atomic(directory / m.MARK,'local-ai-cluster\n')
+            self.events.append('stage')
+        def start():
+            self.loaded = True
+            self.events.append('start')
+        def stop():
+            self.loaded = False
+            self.events.append('stop')
+        def install(*args, **kwargs):
+            if args[:2] == ('plutil','-lint'):
+                self.assertEqual(plistlib.loads(args[-1].read_bytes())['Label'],m.LABEL)
+                return
+            if args[:2] == ('id','-un'):
+                return SimpleNamespace(stdout='testuser')
+            if args[:2] == ('sudo','rm'):
+                args[-1].unlink()
+                return
+            self.assertEqual(args[:2],('sudo','install'))
+            shutil.copyfile(args[-2],args[-1])
+        for obj,name,impl in [(gateway,'stage_runtime',stage),(gateway,'preflight',lambda *a:self.events.append('probe')),
+                              (gateway,'verify',lambda *a:self.events.append('verify')),(gateway,'run',install),
+                              (c,'gateway_loaded',lambda **kw:self.loaded),(c,'gateway_bootout',stop),
+                              (c,'start',start),(c,'pull_ollama',lambda:None),
+                              (c,'gateway_bootstrap',start),(c,'wait_ready',lambda:None),
+                              (c,'gateway_forward',lambda port:True),(c,'liveness',lambda:None),
+                              (c,'gateway_failure_log',lambda error:None)]:
+            patcher=patch.object(obj,name,side_effect=impl)
+            patcher.start()
+            self.addCleanup(patcher.stop)
 
-    def test_declined_seed_does_not_stop_gateway(self):
-        c=self.c;c.stop=MagicMock();c.sync=MagicMock()
-        with patch.object(seed,'confirm',side_effect=RuntimeError('Not approved')):
-            with self.assertRaisesRegex(RuntimeError,'Not approved'):seed.deploy(c)
-        c.stop.assert_not_called();c.sync.assert_not_called()
+    def test_fresh_and_repeat(self):
+        self.simulate_mac()
+        seed.deploy(self.c)
+        self.assertEqual(self.events,['stage','probe','stop','start','verify'])
+        self.events.clear()
+        gateway.activate(self.c)
+        self.assertEqual(self.events,['verify'])
+
+    def test_legacy_upgrade_and_switch_back(self):
+        from inventory import runtime_name
+        self.assertEqual(runtime_name({'role':'gateway'}),'bifrost')
+        c=self.c
+        self.simulate_mac(legacy=True)
+        operator=c.bin/'other-operator-install'
+        operator.mkdir()
+        keys=(c.cfg/'worker.key').read_bytes(),(c.cfg/'gateway.key').read_bytes()
+        m.atomic(c.cfg/'setup-state.json', '{"files":"old-litellm-receipt"}')
+        with patch.object(m,'Cluster',return_value=c), patch.object(m.sys,'argv',['manage.py',fixtures.GATEWAY]), \
+             patch.object(m,'fcntl',SimpleNamespace(flock=lambda *a:None,LOCK_EX=1,LOCK_NB=2)):
+            m.main()
+        self.assertFalse(c.litellm_venv.exists())
+        first=gateway.runtime(c)
+        c.c['gateway_provider']=c.provider='litellm'
+        gateway.activate(c)
+        self.assertFalse(first.exists())
+        self.assertTrue(operator.is_dir())
+        self.assertTrue(c.litellm_venv.is_dir())
+        self.assertEqual(keys,((c.cfg/'worker.key').read_bytes(),(c.cfg/'gateway.key').read_bytes()))
+        self.assertEqual(json.loads(c.active.read_text())['provider'],'litellm')
+
+    def test_failed_activation_restores_legacy(self):
+        self.simulate_mac(legacy=True)
+        c=self.c
+        state, service=c.active.read_bytes(),c.service_path().read_bytes()
+        with patch.object(gateway,'verify',side_effect=RuntimeError('wrong key')):
+            with self.assertRaisesRegex(RuntimeError,'wrong key'):
+                gateway.activate(c)
+        self.assertTrue(self.loaded)
+        self.assertEqual((state,service),(c.active.read_bytes(),c.service_path().read_bytes()))
+        self.assertFalse(c.native.exists())
+        self.assertTrue(c.litellm_venv.exists())
+        self.assertEqual((c.cfg/'litellm.yaml').read_text(),'legacy-config')
+
+    def test_failed_switch_back_restores_bifrost(self):
+        self.simulate_mac()
+        c = self.c
+        gateway.activate(c)
+        saved = [path.read_bytes() for path in (c.native, c.active, c.service_path())]
+        original = gateway.runtime(c)
+        c.c['gateway_provider'] = c.provider = 'litellm'
+        with patch.object(c, 'liveness', side_effect=RuntimeError('embedding failed')):
+            with self.assertRaisesRegex(RuntimeError, 'embedding failed'):
+                gateway.activate(c)
+        self.assertTrue(self.loaded)
+        self.assertTrue(original.is_dir())
+        self.assertEqual(saved, [path.read_bytes() for path in (c.native, c.active, c.service_path())])
+
+    def test_failed_fresh_install_removes_new_plist(self):
+        self.simulate_mac()
+        c=self.c
+        with patch.object(c,'start',side_effect=RuntimeError('bootstrap failed')):
+            with self.assertRaisesRegex(RuntimeError,'bootstrap failed'):
+                gateway.activate(c)
+        self.assertFalse(self.loaded)
+        for path in (c.native,c.active,c.service_path(),c.cfg/'seed-complete.json'):
+            self.assertFalse(path.exists())
+
+    def test_unmarked_previous_runtime_survives(self):
+        self.simulate_mac(legacy=True)
+        old = self.c.litellm_venv
+        (old / m.MARK).unlink()
+        gateway.activate(self.c)
+        self.assertTrue((old / 'bin/litellm').is_file())
+
+    def test_preflight_failure_leaves_active_job(self):
+        self.simulate_mac(legacy=True)
+        with patch.object(gateway,'preflight',side_effect=RuntimeError('invalid config')):
+            with self.assertRaisesRegex(RuntimeError,'invalid config'):
+                gateway.activate(self.c)
+        self.assertTrue(self.loaded)
+        self.assertNotIn('stop',self.events)
 
     def test_gateway_tailnet_uses_loopback(self):
         self.assertEqual(self.c.endpoint, 'http://127.0.0.1:4001')

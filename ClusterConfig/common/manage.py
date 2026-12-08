@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Shared deployment logic (not a daemon). Edit config/<node>.yaml, not this file.
-Uses native systemd/launchd and llama-swap/LiteLLM configs. Downloads verified
+Uses native systemd/launchd and worker and gateway configs. Downloads verified
 release/model files into ~/inference; seed retires explicitly inventoried old stores.
 Run a setup-<node>.sh --help for commands. Dry-run never calls service managers
 or downloads model/runtime artifacts. The launcher may initialize uv's cache.
@@ -14,7 +14,6 @@ import json
 import math
 import os
 import platform
-import plistlib
 import re
 import secrets
 import shlex
@@ -120,7 +119,7 @@ def flash_mode(value):
 def slot_count(spec):
     value = spec.get('parallel', 1)
     if isinstance(value, bool) or not isinstance(value, int) or not 1 <= value <= 8:
-        fail('parallel must be an integer 1–8')
+        fail('parallel must be an integer 1ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã¢â‚¬Â¦Ãƒâ€šÃ‚Â¡ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â¦ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã¢â‚¬Å“8')
     return value
 
 
@@ -372,9 +371,10 @@ class Cluster:
         self.backend = args.backend or self.c.get('backend', '')
         self.runtime = self.bin / f'llama-{self.v["llama_cpp"]}-{self.backend}'
         self.swap = self.bin / f'llama-swap-{self.v["llama_swap"]}'
-        self.venv = self.bin / f'litellm-{self.v["litellm"]}'
+        self.litellm_venv = self.bin / f'litellm-{self.v["litellm"]}'
         self.active = self.cfg / 'active.json'
-        self.native = self.cfg / ('litellm.yaml' if self.role == 'gateway' else 'llama-swap.yaml')
+        self.provider = runtime_name(self.c) if self.role == 'gateway' else None
+        self.native = self.cfg / ('gateway.json' if self.role == 'gateway' else 'llama-swap.yaml')
         self.desired = {k: v for k, v in self.c.get('models', {}).items() if v.get('enabled', True)}
         self.store = Path(self.c['ollama_store']).expanduser() if self.c.get('ollama_store') else None
         if self.c['node'] != args.node:
@@ -456,7 +456,8 @@ class Cluster:
         existing = self.gateway_forward(port)
         # Record the managed port before making a change, so failure cleanup
         # can remove a partially installed forward without touching other ports.
-        atomic(marker, json.dumps({'port':port}))
+        if not existing or not marker.exists():
+            atomic(marker, json.dumps({'port':port}))
         if not existing:
             self.tailscale('serve', '--bg', f'--tcp={port}', f'tcp://127.0.0.1:{port}')
         if not self.gateway_forward(port):
@@ -539,7 +540,8 @@ class Cluster:
                 say('PRUNE CANDIDATE ' + str(p))
             say('Legacy inference services/stores will be retired before downloads.')
         elif self.role == 'gateway':
-            say(f'LiteLLM {self.v["litellm"]}; routes:')
+            say(f'{self.provider} {self.v[self.provider]}; routes:')
+            say('Stage and verify the provider before switching launchd.')
             for k, v in self.c['routes'].items():
                 say(f'  {k} -> {v["url"]} / {v["model"]}')
         else:
@@ -547,7 +549,7 @@ class Cluster:
             for alias, spec in self.c['edge_models'].items():
                 if spec.get('enabled', True): say(f'  {alias}: {spec["id"]}')
             say('Explicit legacy retirement: ' + str(self.c.get('retire_models', [])))
-        if getattr(self.a, 'action', 'install') in ('seed', 'migrate', 'install', 'models', 'start', 'reset'):
+        if self.role != 'gateway' and getattr(self.a, 'action', 'install') in ('seed', 'migrate', 'install', 'models', 'start', 'reset'):
             say('Destructive seed/reconcile: remove old inference assets; no rollback.')
             for item in self.c.get('legacy_cleanup', {}).get('directories', []):
                 say('  REMOVE legacy directory: ' + item)
@@ -772,47 +774,31 @@ class Cluster:
             config['routing'] = {'router': {'use': 'group', 'settings': {'groups': model_groups(self.desired, self.c['resident_groups'])}}}
         return config, active
 
-    def install_gateway(self):
+    def install_litellm(self):
         self.key('gateway')
         self.key('worker')
-        if owned(self.venv) and (self.venv / 'bin/litellm').is_file():
+        if owned(self.litellm_venv) and (self.litellm_venv / 'bin/litellm').is_file():
             return
-        if self.venv.exists():
+        if self.litellm_venv.exists():
             fail('Existing unowned/incomplete LiteLLM environment; inspect before retrying.')
         if not shutil.which('uv'):
             fail('Install uv first (brew install uv).')
         # venv must be created at its final path; scripts embed absolute paths.
-        run('uv', 'venv', '--python', self.v['python'], self.venv)
-        atomic(self.venv / MARK, 'local-ai-cluster\n')
+        run('uv', 'venv', '--python', self.v['python'], self.litellm_venv)
+        atomic(self.litellm_venv / MARK, 'local-ai-cluster\n')
         try:
-            run('uv', 'pip', 'install', '--python', self.venv / 'bin/python', f'litellm[proxy]=={self.v["litellm"]}')
+            run('uv', 'pip', 'install', '--python', self.litellm_venv / 'bin/python', f'litellm[proxy]=={self.v["litellm"]}')
         except BaseException:
-            remove_owned(self.venv)
+            remove_owned(self.litellm_venv)
             raise
 
     def apply_routes(self):
-        """Apply Mac routing YAML using only the installed local gateway."""
-        if self.role != 'gateway' or not self.service_path().is_file() or not self.native.is_file():
+        if self.role != 'gateway':
             fail('Apply routes on an installed Mac gateway.')
-        self.service_owned()
-        old = self.native.read_bytes()
-        new = self.render_gateway()
-        if yaml.safe_load(old) == new:
-            self.start()
-            return
-        loaded = self.gateway_loaded(privileged=True)
-        self.gateway_bootout()
-        try:
-            atomic(self.native, yaml.safe_dump(new, sort_keys=False))
-            self.start()
-        except BaseException:
-            self.gateway_bootout()
-            atomic(self.native, old)
-            if loaded:
-                self.start()
-            raise
+        from gateway import activate
+        activate(self, install=False)
 
-    def render_gateway(self):
+    def render_litellm(self):
         routes = []
         for alias, r in self.c['routes'].items():
             is_embedding = r.get('embedding', False)
@@ -871,7 +857,8 @@ class Cluster:
                 run('sudo', 'systemctl', 'start', SERVICE)
 
     def reconcile(self, install=True):
-        self.require_single_profile()
+        if self.role != 'gateway':
+            self.require_single_profile()
         from seed import deploy
         return deploy(self)
 
@@ -949,34 +936,19 @@ class Cluster:
             fail('Existing service name is not owned by this project: ' + str(p))
 
     def install_service(self):
+        """Install the worker systemd unit. The gateway stages its plist separately."""
         self.service_owned()
-        if self.role == 'gateway':
-            command = [str(self.venv / 'bin/litellm'), '--config', str(self.native), '--host', self.c['bind'], '--port', str(self.c['port'])]
-            logs = self.root / 'logs'
-            logs.mkdir(exist_ok=True)
-            plist = {'Label': LABEL, 'ProgramArguments': command, 'UserName': os.environ.get('USER') or run('id', '-un', capture=True).stdout.strip(),
-                     'WorkingDirectory': str(self.root), 'RunAtLoad': True, 'KeepAlive': True,
-                     'EnvironmentVariables': {'HOME': str(Path.home()), 'PATH': '/opt/homebrew/bin:/usr/bin:/bin',
-                                              'NO_PROXY': '*', 'no_proxy': '*'},
-                     'StandardOutPath': str(logs / 'gateway.log'), 'StandardErrorPath': str(logs / 'gateway.log'),
-                     'ProcessType': 'Background', 'ThrottleInterval': 10, 'Comment': 'local-ai-cluster'}
-            data = plistlib.dumps(plist)
-        else:
-            command = [str(self.locate(self.swap, 'llama-swap')), '-config', str(self.native), '-listen', f'{self.c["bind"]}:{self.c["port"]}']
-            # Systemd is not a shell; restrict paths used in unit to avoid specifier expansion.
-            if any(re.search(r'[\n\r%"\\]', x) for x in command):
-                fail('Unsupported special character in systemd command path.')
-            cmd = ' '.join('"' + x + '"' for x in command)
-            user = run('id', '-un', capture=True).stdout.strip()
-            data = f'''# local-ai-cluster\n[Unit]\nDescription=Local AI inference (llama-swap)\nAfter=network-online.target tailscaled.service\nWants=network-online.target\n\n[Service]\nUser={user}\nWorkingDirectory={self.root}\nExecStart={cmd}\nRestart=on-failure\nRestartSec=10\nTimeoutStopSec=120\nNoNewPrivileges=true\nPrivateTmp=true\nProtectSystem=strict\nReadWritePaths="{self.root}"\nEnvironment="XDG_CACHE_HOME={self.cache}"\n\n[Install]\nWantedBy=multi-user.target\n'''
+        command = [str(self.locate(self.swap, 'llama-swap')), '-config', str(self.native), '-listen', f'{self.c["bind"]}:{self.c["port"]}']
+        # Systemd is not a shell; restrict paths used in unit to avoid specifier expansion.
+        if any(re.search(r'[\n\r%"\\]', x) for x in command):
+            fail('Unsupported special character in systemd command path.')
+        cmd = ' '.join('"' + x + '"' for x in command)
+        user = run('id', '-un', capture=True).stdout.strip()
+        data = f'''# local-ai-cluster\n[Unit]\nDescription=Local AI inference (llama-swap)\nAfter=network-online.target tailscaled.service\nWants=network-online.target\n\n[Service]\nUser={user}\nWorkingDirectory={self.root}\nExecStart={cmd}\nRestart=on-failure\nRestartSec=10\nTimeoutStopSec=120\nNoNewPrivileges=true\nPrivateTmp=true\nProtectSystem=strict\nReadWritePaths="{self.root}"\nEnvironment="XDG_CACHE_HOME={self.cache}"\n\n[Install]\nWantedBy=multi-user.target\n'''
         with tempfile.TemporaryDirectory() as tmp:
             p = Path(tmp) / self.service_path().name
             p.write_bytes(data if isinstance(data, bytes) else data.encode())
-            if self.role == 'gateway':
-                run('plutil', '-lint', p)
-                run('sudo', 'install', '-o', 'root', '-g', 'wheel', '-m', '0644', p, self.service_path())
-            else:
-                run('sudo', 'install', '-m', '0644', p, self.service_path())
+            run('sudo', 'install', '-m', '0644', p, self.service_path())
         if self.uses_llama_swap:
             run('sudo', 'systemctl', 'daemon-reload')
 
@@ -1040,30 +1012,24 @@ class Cluster:
         """Generate only current YAML. No backups, no legacy fallback."""
         self.prepare(); self.service_owned()
         if self.role == 'gateway':
-            self.pull_ollama(); self.install_gateway()
-            config, active = self.render_gateway(), []
-        else:
-            if install or not owned(self.runtime) or not owned(self.swap): self.install_worker()
-            config, active = self.render_worker()
+            from gateway import activate
+            return activate(self, install=install)
+        if install or not owned(self.runtime) or not owned(self.swap): self.install_worker()
+        config, active = self.render_worker()
         native_text = yaml.safe_dump(config, sort_keys=False)
         state_text = json.dumps({'service_schema': 11, 'models': active, 'backend': self.backend,
-                                 'endpoint': self.endpoint, 'runtimes': [self.runtime.name, self.swap.name] if self.uses_llama_swap else [self.venv.name]}, indent=2)
+                                 'endpoint': self.endpoint, 'runtimes': [self.runtime.name, self.swap.name]}, indent=2)
         since = datetime.datetime.now().strftime('%Y-%m-%d %H:%M:%S.%f')
         try:
             if self.service_active(): self.stop()
             self.native.with_suffix('.previous.yaml').unlink(missing_ok=True)
             atomic(self.native, native_text); atomic(self.active, state_text)
             self.install_service(); self.start()
-            if self.uses_llama_swap:
-                if getattr(self.a, 'action', None) != 'install':
-                    self.smoke_all()
-            else:
-                self.liveness()
-                self.configure_gateway_serve()
+            if getattr(self.a, 'action', None) != 'install':
+                self.smoke_all()
         except BaseException as error:
             say('Deployment FAILED (no rollback): ' + str(error))
-            if self.role == 'gateway': self.gateway_failure_log(error)
-            else: self.save_failure_log(since, error)
+            self.save_failure_log(since, error)
             # Do not leave a failed replacement serving misleading model lists.
             with contextlib.suppress(Exception): self.stop()
             if self.uses_llama_swap:
@@ -1132,7 +1098,7 @@ class Cluster:
 
     def validate_gateway(self):
         # Offline workers are allowed, but local routes and online routes must pass
-        # through LiteLLM itself. Auth/protocol errors are not treated as offline.
+        # through the gateway itself. Auth/protocol errors are not treated as offline.
         self.discover()
         old = self.a.model
         passed, skipped = [], []
@@ -1361,7 +1327,7 @@ class Cluster:
             unreachable = []
             if not self.service_active():
                 fail('Managed gateway is not loaded')
-            self.discover()  # Check the authenticated LiteLLM endpoint before its backends.
+            self.discover()  # Check the authenticated gateway endpoint before its backends.
             say('Gateway API: PASS')
             if self.gateway_tailnet:
                 if not self.gateway_forward(int(self.c['port'])):
@@ -1570,27 +1536,9 @@ def main():
                 from modes import setup_worker
                 setup_worker(c)
             elif a.action == 'install' and c.role == 'gateway':
-                from setup_state import native_receipt
                 c.init_keys()
-                receipt = c.cfg / 'setup-state.json'
-                paths = [c.native, c.active, c.service_path(), c.venv / 'bin/litellm', c.cfg / 'seed-complete.json',
-                         c.cfg / 'worker.key', c.cfg / 'gateway.key']
-                current = native_receipt(c, paths)
-                if receipt.is_file() and current['files'] and json.loads(receipt.read_text()) == current and c.service_active():
-                    c.pull_ollama()
-                    if c.gateway_tailnet and not c.gateway_forward(int(c.c['port'])):
-                        c.configure_gateway_serve()
-                    c.liveness()
-                    say('Setup current; verified gateway liveness.')
-                elif (c.cfg / 'seed-complete.json').is_file():
-                    c.pull_ollama()
-                    if not (c.venv / 'bin/litellm').is_file():
-                        c.install_gateway()
-                    c.apply_routes()
-                    c.liveness()
-                else:
-                    c.reconcile()
-                atomic(receipt, json.dumps(native_receipt(c, paths)))
+                from gateway import activate
+                activate(c)
             elif a.action in ('install', 'models'):
                 c.reconcile(install=a.action == 'install')
             elif a.action in ('reset', 'purge', 'uninstall'):
@@ -1619,7 +1567,7 @@ def main():
         print('DEGRADED: ' + str(e), file=sys.stderr)
         sys.exit(3)
     except KeyboardInterrupt:
-        print('Interrupted; no legacy rollback. Rerun setup to reconcile.', file=sys.stderr)
+        print('Interrupted. Check status before rerunning setup.', file=sys.stderr)
         sys.exit(130)
     except (RuntimeError, OSError, ValueError, KeyError, subprocess.CalledProcessError) as e:
         print('ERROR:', e, file=sys.stderr)

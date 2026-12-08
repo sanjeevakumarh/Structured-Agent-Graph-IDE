@@ -69,5 +69,7 @@ def checkout_stamp(root):
 def native_receipt(c, paths):
     from manage import REPO
     stamp = checkout_stamp(REPO)
+    if c.role == 'gateway':
+        paths = [*paths, REPO / 'common/gateway.py', REPO / 'common/gateway_http.py']
     stamp['files'] = fingerprint([c.c, c.v], paths)
     return stamp

@@ -397,7 +397,7 @@ def setup_worker(c):
         return
     fresh = not (c.cfg / 'seed-complete.json').is_file()
     if not (c.cfg / 'worker.key').exists():
-        # The gateway owns the shared key, even before LiteLLM is installed.
+        # The gateway owns the shared key, even before the router is installed.
         from manage import atomic
         name = gateway(profiles())
         ssh, prefix = ssh_command(name)
@@ -576,12 +576,14 @@ def check_media_review(node, signature, bundle):
 
 def provision_router(node):
     from manage import Cluster, atomic
-    import yaml
     c = Cluster(argparse.Namespace(node=node, backend=None, dry_run=False))
     require(not c.service_active(), 'Stop the idle gateway and its clients before provisioning router routes')
     require(c.service_path().is_file() and c.active.is_file(), 'Provision original gateway first')
     enabled()  # Preserve all installed Mac model tags from legacy seed pruning.
-    atomic(c.native, yaml.safe_dump(c.render_gateway(), sort_keys=False))
+    require(json.loads(c.active.read_text()).get('provider') == c.provider,
+            'Run Mac setup to activate the configured gateway provider first')
+    from gateway import render
+    atomic(c.native, json.dumps(render(c), sort_keys=True))
     print('Gateway routes staged. Use router-start when ready; no models downloaded or removed.')
 
 
@@ -802,7 +804,8 @@ def remote(args):
 def gateway_status(node):
     from manage import Cluster
     c = Cluster(argparse.Namespace(node=node, backend=None, dry_run=False))
-    print(json.dumps({'router_active': c.service_active(), 'routes': sorted(c.c['routes'])}))
+    state = read(c.active) if c.active.is_file() else {}
+    print(json.dumps({'provider': state.get('provider', 'litellm') if state else None, 'router_active': c.service_active(), 'routes': sorted(c.c['routes'])}))
 
 
 def enabled_members(nodes, dry_run=False):
@@ -849,9 +852,9 @@ def cluster(args, nodes):
             continue
         if args.profile and role == 'gateway' and not suite:
             if parallel:
-                outcomes[node] = ('ROUTER', 'LiteLLM')
+                outcomes[node] = ('ROUTER', 'gateway')
             else:
-                print(node + ': LiteLLM router')
+                print(node + ': gateway router')
             continue
         action = 'general' if args.profile else 'status'
         if args.dry_run:

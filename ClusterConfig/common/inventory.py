@@ -9,7 +9,10 @@ CONFIG = Path(__file__).resolve().parents[1] / 'config'
 
 def runtime_name(profile):
     if profile.get('role') == 'gateway':
-        return 'litellm'
+        provider = profile.get('gateway_provider', 'bifrost')
+        if provider not in ('bifrost', 'litellm'):
+            raise ValueError('gateway_provider must be bifrost or litellm')
+        return provider
     # Older llama-swap profiles selected the runtime through role: worker.
     return profile.get('runtime', 'llama-swap' if profile.get('role') == 'worker' else None)
 
@@ -22,9 +25,9 @@ def model_settings(profile, catalog):
     node = profile['node']
     runtime = runtime_name(profile)
     if runtime != 'llama-swap':
-        section = 'local_models' if runtime == 'litellm' else 'edge_models'
+        section = 'local_models' if profile.get('role') == 'gateway' else 'edge_models'
         profile[section] = {k: v for k, v in catalog[section].items() if k.startswith(node + '/')}
-        if runtime == 'litellm':
+        if profile.get('role') == 'gateway':
             profile['catalog_overlays'] = catalog.get('catalog_overlays', [])
         return
     profile['models'] = {}

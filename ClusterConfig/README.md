@@ -1,6 +1,6 @@
 # Local AI cluster
 
-The Mac mini is the gateway (LiteLLM on port 4001) and must stay on. Gmini, P520 and Z820 serve language models (llama.cpp) or video (ComfyUI). Nano and Ventuno Q run small chat models. You control everything from Windows (PowerShell) or the Mac (bash). Run all commands from `ClusterConfig`.
+The Mac mini is the gateway (Bifrost on port 4001 by default) and must stay on. Gmini, P520 and Z820 serve language models (llama.cpp) or video (ComfyUI). Nano and Ventuno Q run small chat models. You control everything from Windows (PowerShell) or the Mac (bash). Run all commands from `ClusterConfig`.
 
 ## Quickstart
 
@@ -20,7 +20,7 @@ This fast-forwards the controller and the Mac inventory, updates each enabled wo
 
 Omit the pull option to set up the current checkouts. To set up only the machine you are on, use `./setup-<node>.sh`. Its `--dry-run` previews the operation. First setup can delete the legacy paths in the node YAML under `legacy_cleanup`; review those paths first.
 
-During first setup, workers configured for media review prompt you to inspect their sample clips through the worker�s ComfyUI tunnel.
+During first setup, workers configured for media review prompt you to inspect their sample clips through the workerâ€™s ComfyUI tunnel.
 
 Use `.\cluster.ps1 health` or `./cluster.sh health` for a per-node health summary. Setup and health finish with one result per server, including unreachable workers. Both controllers use the Mac inventory.
 
@@ -42,6 +42,26 @@ The modes are `general`, `general-abliterated`, `video` and `video-abliterated`.
 ```
 
 **Make a video:** [Render a 21-second movie from a Windows folder](video/README.md).
+
+### Switch or roll back the Mac gateway
+
+On the Mac, from `ClusterConfig`, select **Bifrost** and run setup:
+
+```sh
+sed -i '' 's/^gateway_provider:.*/gateway_provider: bifrost/' config/macmini.yaml
+./setup-macmini.sh
+```
+
+To switch back to **LiteLLM**:
+
+```sh
+sed -i '' 's/^gateway_provider:.*/gateway_provider: litellm/' config/macmini.yaml
+./setup-macmini.sh
+```
+
+An older YAML without the field defaults to Bifrost. To choose LiteLLM in that file, add `gateway_provider: litellm` at the top level. Setup stages the candidate on a temporary loopback port before replacing the existing launchd job. It checks the bearer key, anonymous rejection, aliases and local embedding route before retiring the previous managed runtime. A failed activation restores the previous configuration and service. Keep the Mac checkout and the existing keys in place.
+
+Clients keep their Tailscale address, port 4001 and gateway key. The public client surface supports model discovery, streaming chat, tools and embeddings. The launchd job runs a small authenticated HTTP listener and one private provider process. Bifrost management and system endpoints are excluded from the client surface. Worker model lifecycle and video switching stay in the cluster controller. [Bifrost setup](https://docs.getbifrost.ai/quickstart/gateway/setting-up) · [Authentication and system route exceptions](https://docs.getbifrost.ai/quickstart/gateway/setting-up-auth)
 
 ## Routine and maintenance
 
@@ -95,7 +115,7 @@ ssh -N -o ExitOnForwardFailure=yes -L 127.0.0.1:8188:127.0.0.1:8188 <video-worke
 ### Add or remove a node
 1. **Add:** add the node's SSH target to `cluster.local.json` and run its setup script.
    **Remove:** stop sending it requests and let running jobs finish.
-2. On the Mac, edit `nodes:` in `config/macmini.yaml`, then run `./setup-macmini.sh --apply-routes`. This briefly restarts LiteLLM.
+2. On the Mac, edit `nodes:` in `config/macmini.yaml`, then run `./setup-macmini.sh --apply-routes`. This briefly restarts the configured gateway when its routes change.
 
 ### Check an abliterated model's output
 On the worker (Gmini shown), with clients stopped:
@@ -107,7 +127,7 @@ Review the samples in `~/inference/config/catalogs/abliterated.compatibility.jso
 
 ### First video workflow review
 
-Set `media_review_required: true` in a worker YAML when its accelerator needs a workflow check. Setup starts the private ComfyUI service for each unreviewed bundle. Open the printed preview paths through that worker�s SSH tunnel. Type `yes` if the clips look right. Setup saves the result and restores the previous service. Future setup runs reuse the review while the manifest and bundle match.
+Set `media_review_required: true` in a worker YAML when its accelerator needs a workflow check. Setup starts the private ComfyUI service for each unreviewed bundle. Open the printed preview paths through that workerâ€™s SSH tunnel. Type `yes` if the clips look right. Setup saves the result and restores the previous service. Future setup runs reuse the review while the manifest and bundle match.
 
 ### Find other commands
 - `./setup-<node>.sh --help` lists maintenance actions (`--seed`, `--models`, `--cleanup`, `--reset`, `--purge` and others). Some of them delete weights.

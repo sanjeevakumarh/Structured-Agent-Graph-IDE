@@ -150,7 +150,7 @@ class SafetyTests(unittest.TestCase):
         c = m.Cluster(self.args)
         for name in ['worker', 'gateway']:
             m.atomic(c.cfg / (name + '.key'), 'sk-' + name + 'x' * 40)
-        config = c.render_gateway()
+        config = c.render_litellm()
         self.assertEqual(len(config['model_list']), len(c.c['routes']))
         embedding = next(x for x in config['model_list'] if x['model_name'] == f'{fixtures.GATEWAY}/qwen3-embedding-0.6b-q8_0')
         self.assertEqual(embedding['model_info']['mode'], 'embedding')

@@ -3,8 +3,7 @@ nodes: [gmini, p520, z820, nano, ventunoq, macmini]
 
 node: macmini
 role: gateway
+gateway_provider: bifrost
 bind: tailnet
 port: 4001
 endpoint: http://localhost:11434
-legacy_launch_agent: local.litellm
-prune_native_models: true

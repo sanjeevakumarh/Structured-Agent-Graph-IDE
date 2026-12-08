@@ -1,6 +1,11 @@
 # Candidate releases, not hardware-certified. Change in a Git branch and benchmark.
 llama_cpp: b13056
 llama_swap: v277
+bifrost: v2.4.0
+bifrost_macos:
+  arm64: {size: 140383154, sha256: b271fd03cc3714604f9e382fac9a5187aeceef97aa641cf5e9d5c769e4ff2828}
+  amd64: {size: 153203680, sha256: 4198713cde00125fb1c21c5a2993df4e4141b236da4ccac47a99729f18cc7bc5}
+gateway_http: '3.14.5'
 litellm: '1.111.0'
 python: '3.12'
 # Media setup fallback on x86_64 Linux workers without uv on PATH.

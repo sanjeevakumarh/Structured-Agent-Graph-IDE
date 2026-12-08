@@ -5,8 +5,8 @@ modes:
     catalog: standard
     nodes:
       gmini: [qwen4-35b-a3b-q8_0, inkling-2-mini-q8_0, gpt-oss-120b-mxfp4]
-      p520: [qwen4-35b-a3b-q8_0-hybrid16, inkling-2-mini-q8_0]
-      z820: [qwen4-35b-a3b-q8_0-hybrid32, inkling-2-mini-q8_0-hybrid16, minicpm5-15b-a2.5b-q8_0, gpt-oss-20b-mxfp4]
+      p520: [qwen4-35b-a3b-ud-q4_k_m, inkling-2-mini-q8_0]
+      z820: [qwen4-35b-a3b-ud-iq3_xxs, inkling-2-mini-iq4_nl, gpt-oss-20b-mxfp4]
   general-abliterated:
     runtime: llm
     catalog: abliterated
@@ -38,43 +38,54 @@ models:
         - Qwen4-35B-A3B-Q8_0-00003-of-00003.gguf
         - mmproj-Qwen4-35B-A3B-Q8_0.gguf
     parallel: 1
-    context: 32768
+    context: 65536
     target_context: 65536
     tool_test: true
     test_request: {chat_template_kwargs: {enable_thinking: false}}
-  # Expert placement is a starting point for calibration on discrete GPUs.
-  qwen4-35b-a3b-q8_0-hybrid16:
+  # Keep the sparse embedding lookup on the host and expert compute on the GPU.
+  # Quant sizes and evaluation: https://unsloth.ai/docs/models/qwen4
+  qwen4-35b-a3b-ud-q4_k_m: &qwen4_discrete
     <<: *qwen4_q8
-    args: [--n-cpu-moe, 16]
-    context: 8192
+    source: &qwen4_unsloth
+      repo: unsloth/Qwen4-35B-A3B-GGUF
+      revision: 252c8a4e6592fd0e6e9a603f0230eb55eddcbe5c
+      files:
+        - UD-Q4_K_M/Qwen4-35B-A3B-UD-Q4_K_M-00001-of-00002.gguf
+        - UD-Q4_K_M/Qwen4-35B-A3B-UD-Q4_K_M-00002-of-00002.gguf
+        - mmproj-F16.gguf
+    args: [-ot, per_layer_token_embd=CPU]
+    context: 32768
     target_context: 32768
-  qwen4-35b-a3b-q8_0-hybrid32:
-    <<: *qwen4_q8
-    args: [--n-cpu-moe, 32]
-    context: 8192
-    target_context: 32768
-  inkling-2-mini-q8_0: &inkling_q8
+    # Vulkan baseline uses the runner defaults (F16 K/V and automatic flash attention).
+  qwen4-35b-a3b-ud-iq3_xxs:
+    <<: *qwen4_discrete
+    cache_type_k: q8_0
+    cache_type_v: q8_0
+    flash_attention: 'on'
     source:
+      <<: *qwen4_unsloth
+      files:
+        - UD-IQ3_XXS/Qwen4-35B-A3B-UD-IQ3_XXS-00001-of-00002.gguf
+        - UD-IQ3_XXS/Qwen4-35B-A3B-UD-IQ3_XXS-00002-of-00002.gguf
+        - mmproj-F16.gguf
+  inkling-2-mini-q8_0: &inkling_q8
+    source: &inkling_source
       repo: ggml-org/Inkling-2-Mini-GGUF
       revision: 0bdc580634ceac4c4d921f452777bf44228de9af
       files: [Inkling-2-Mini-Q8_0.gguf, mmproj-Inkling-2-Mini-Q8_0.gguf]
     parallel: 1
-    context: 8192
+    context: 32768
     target_context: 32768
     tool_test: true
     test_request: {reasoning_effort: low}
-  inkling-2-mini-q8_0-hybrid16:
+  inkling-2-mini-iq4_nl:
     <<: *inkling_q8
-    args: [--n-cpu-moe, 16]
-  minicpm5-15b-a2.5b-q8_0:
     source:
-      repo: openbmb/MiniCPM5-15B-A2.5B-GGUF
-      revision: 9f0e57b2c67d789c4d746ea10090653fa37886c9
-      files: [MiniCPM5-15B-A2.5B-Q8_0.gguf]
-    parallel: 1
-    context: 8192
-    target_context: 32768
-    tool_test: true
+      <<: *inkling_source
+      files: [Inkling-2-Mini-IQ4_NL.gguf, mmproj-Inkling-2-Mini-Q8_0.gguf]
+    cache_type_k: q8_0
+    cache_type_v: q8_0
+    flash_attention: 'on'
   gpt-oss-120b-mxfp4:
     source:
       repo: ggml-org/gpt-oss-120b-GGUF

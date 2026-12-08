@@ -9,20 +9,21 @@
       ],
       "package": "@opencode/ai/providers/openai-compatible",
       "settings": {
-        "baseURL": "http://127.0.0.1:4401/v1"
+        "baseURL": "http://127.0.0.1:4401/v1",
+        "apiKey": "{env:CLUSTER_GATEWAY_KEY}"
       },
       "models": {
         "gmini/qwen4-35b-a3b-q8_0": {
           "name": "gmini/qwen4-35b-a3b-q8_0",
           "limit": {
-            "context": 32768,
-            "output": 4096
+            "context": 65536,
+            "output": 8192
           }
         },
         "gmini/inkling-2-mini-q8_0": {
           "name": "gmini/inkling-2-mini-q8_0",
           "limit": {
-            "context": 8192,
+            "context": 32768,
             "output": 4096
           }
         },
@@ -33,38 +34,31 @@
             "output": 4096
           }
         },
-        "p520/qwen4-35b-a3b-q8_0-hybrid16": {
-          "name": "p520/qwen4-35b-a3b-q8_0-hybrid16",
+        "p520/qwen4-35b-a3b-ud-q4_k_m": {
+          "name": "p520/qwen4-35b-a3b-ud-q4_k_m",
           "limit": {
-            "context": 8192,
-            "output": 4096
+            "context": 32768,
+            "output": 8192
           }
         },
         "p520/inkling-2-mini-q8_0": {
           "name": "p520/inkling-2-mini-q8_0",
           "limit": {
-            "context": 8192,
+            "context": 32768,
             "output": 4096
           }
         },
-        "z820/qwen4-35b-a3b-q8_0-hybrid32": {
-          "name": "z820/qwen4-35b-a3b-q8_0-hybrid32",
+        "z820/qwen4-35b-a3b-ud-iq3_xxs": {
+          "name": "z820/qwen4-35b-a3b-ud-iq3_xxs",
           "limit": {
-            "context": 8192,
-            "output": 4096
+            "context": 32768,
+            "output": 8192
           }
         },
-        "z820/inkling-2-mini-q8_0-hybrid16": {
-          "name": "z820/inkling-2-mini-q8_0-hybrid16",
+        "z820/inkling-2-mini-iq4_nl": {
+          "name": "z820/inkling-2-mini-iq4_nl",
           "limit": {
-            "context": 8192,
-            "output": 4096
-          }
-        },
-        "z820/minicpm5-15b-a2.5b-q8_0": {
-          "name": "z820/minicpm5-15b-a2.5b-q8_0",
-          "limit": {
-            "context": 8192,
+            "context": 32768,
             "output": 4096
           }
         },

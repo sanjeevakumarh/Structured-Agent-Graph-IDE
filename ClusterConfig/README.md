@@ -20,7 +20,7 @@ This fast-forwards the controller and the Mac inventory, updates each enabled wo
 
 Omit the pull option to set up the current checkouts. To set up only the machine you are on, use `./setup-<node>.sh`. Its `--dry-run` previews the operation. First setup can delete the legacy paths in the node YAML under `legacy_cleanup`; review those paths first.
 
-During first setup, workers configured for media review prompt you to inspect their sample clips through the workerâ€™s ComfyUI tunnel.
+During first setup, workers configured for media review prompt you to inspect their sample clips through the workerÃ¢â‚¬â„¢s ComfyUI tunnel.
 
 Use `.\cluster.ps1 health` or `./cluster.sh health` for a per-node health summary. Setup and health finish with one result per server, including unreachable workers. Both controllers use the Mac inventory.
 
@@ -61,7 +61,7 @@ sed -i '' 's/^gateway_provider:.*/gateway_provider: litellm/' config/macmini.yam
 
 An older YAML without the field defaults to Bifrost. To choose LiteLLM in that file, add `gateway_provider: litellm` at the top level. Setup stages the candidate on a temporary loopback port before replacing the existing launchd job. It checks the bearer key, anonymous rejection, aliases and local embedding route before retiring the previous managed runtime. A failed activation restores the previous configuration and service. Keep the Mac checkout and the existing keys in place.
 
-Clients keep their Tailscale address, port 4001 and gateway key. The public client surface supports model discovery, streaming chat, tools and embeddings. The launchd job runs a small authenticated HTTP listener and one private provider process. Bifrost management and system endpoints are excluded from the client surface. Worker model lifecycle and video switching stay in the cluster controller. [Bifrost setup](https://docs.getbifrost.ai/quickstart/gateway/setting-up) · [Authentication and system route exceptions](https://docs.getbifrost.ai/quickstart/gateway/setting-up-auth)
+Clients keep their Tailscale address, port 4001 and gateway key. The public client surface supports model discovery, streaming chat, tools and embeddings. The launchd job runs a small authenticated HTTP listener and one private provider process. Bifrost management and system endpoints are excluded from the client surface. Worker model lifecycle and video switching stay in the cluster controller. [Bifrost setup](https://docs.getbifrost.ai/quickstart/gateway/setting-up) Â· [Authentication and system route exceptions](https://docs.getbifrost.ai/quickstart/gateway/setting-up-auth)
 
 ## Routine and maintenance
 
@@ -92,7 +92,7 @@ Setup is incremental. Each node records what it installed in `~/inference/config
 ### Use OpenCode
 1. Copy `config/opencode.example.json` to `%USERPROFILE%\.config\opencode\opencode.json` to use it in every project, or to `opencode.json` in a single project.
 2. Set `settings.baseURL` to the gateway. Either use `http://<mac-tailnet-name>:4001/v1` directly over Tailscale, or use `http://127.0.0.1:4401/v1` with a tunnel: `ssh -N -L 127.0.0.1:4401:127.0.0.1:4001 <mac>`.
-3. Add `"apiKey"` under `settings`, set to the gateway key from `~/inference/config/gateway.key` on the Mac. You can paste the key itself or use `{file:~/path/to/keyfile}`. Keep the key out of Git.
+3. Set `CLUSTER_GATEWAY_KEY` in the environment that launches OpenCode using the existing Mac gateway key (`~/inference/config/gateway.key`). The example reads it through `settings.apiKey`. Alternatively, point that setting to a local key file with `{file:~/path/to/keyfile}`.
 4. List the models the gateway offers. Only add those names to the model list. Models from a mode that isn't active will fail.
    ```powershell
    (Invoke-RestMethod http://<mac-tailnet-name>:4001/v1/models -Headers @{Authorization="Bearer <key>"}).data.id
@@ -127,7 +127,7 @@ Review the samples in `~/inference/config/catalogs/abliterated.compatibility.jso
 
 ### First video workflow review
 
-Set `media_review_required: true` in a worker YAML when its accelerator needs a workflow check. Setup starts the private ComfyUI service for each unreviewed bundle. Open the printed preview paths through that workerâ€™s SSH tunnel. Type `yes` if the clips look right. Setup saves the result and restores the previous service. Future setup runs reuse the review while the manifest and bundle match.
+Set `media_review_required: true` in a worker YAML when its accelerator needs a workflow check. Setup starts the private ComfyUI service for each unreviewed bundle. Open the printed preview paths through that workerÃ¢â‚¬â„¢s SSH tunnel. Type `yes` if the clips look right. Setup saves the result and restores the previous service. Future setup runs reuse the review while the manifest and bundle match.
 
 ### Find other commands
 - `./setup-<node>.sh --help` lists maintenance actions (`--seed`, `--models`, `--cleanup`, `--reset`, `--purge` and others). Some of them delete weights.

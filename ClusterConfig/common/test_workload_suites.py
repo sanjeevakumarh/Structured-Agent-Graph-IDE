@@ -70,7 +70,8 @@ class SuiteTests(unittest.TestCase):
                 with self.subTest(node=node, mode=mode), patch.object(video_suite, 'idle'), patch.object(video_suite, 'api', side_effect=api):
                     rows = list(video_suite.render_trials(selection, True))
                     self.assertEqual(seen, {p for p in selection['models'] if p.startswith('diffusion_models/')})
-                    self.assertEqual(len(rows), 3 * len({r['family'] for r in rows}))
+                    self.assertEqual(len(rows), 5 * len({r['family'] for r in rows}))
+                    self.assertEqual([r['repeat'] for r in rows if r['frames'] == 81], [1, 2] * len({r['family'] for r in rows}))
 
     def test_xpu_receipt_requires_completed_trials_and_visual_approval(self):
         import json

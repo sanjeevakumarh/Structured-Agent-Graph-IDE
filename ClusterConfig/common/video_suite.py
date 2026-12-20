@@ -67,9 +67,12 @@ def render_trials(selection, calibrating, review=False):
     require(families and set(families) <= {'ti2v', 'i2v', 't2v'}, 'Unsupported Wan workflow family')
     shapes = [(320, 192, 17 if review else 5)]
     if calibrating:
-        shapes.extend([(320, 192, 9), (480, 320, 9)])
+        # Small shapes catch breakage fast; the repeated 832x480x81 pair is the real 5 s clip
+        # (first run includes the expert swap, second is the warm number to compare nodes).
+        shapes.extend([(320, 192, 9), (480, 320, 9), (832, 480, 81), (832, 480, 81)])
     for family in families:
-        for width, height, frames in shapes:
+        for run, (width, height, frames) in enumerate(shapes):
+            repeat = shapes[:run].count((width, height, frames)) + 1
             idle(False, True, '', '')
             # A fresh seed forces sampling even if ComfyUI cached an earlier smoke test.
             seed = time.time_ns() % (2**32)
@@ -92,5 +95,5 @@ def render_trials(selection, calibrating, review=False):
                 time.sleep(1)
             else:
                 raise RuntimeError(f'Job {job} timed out; inspect its queue before retrying')
-            yield dict(model=selection['bundles'][0], family=family, width=width, height=height, frames=frames,
+            yield dict(model=selection['bundles'][0], family=family, width=width, height=height, frames=frames, repeat=repeat,
                        steps=4, seed=seed, prompt_id=job, seconds=round(time.monotonic()-started, 2), passed=True, **({'preview': preview} if review else {}))

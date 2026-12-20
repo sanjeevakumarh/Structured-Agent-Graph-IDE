@@ -4,21 +4,21 @@ modes:
     runtime: llm
     catalog: standard
     nodes:
-      gmini: [qwen4-35b-a3b-q8_0, inkling-2-mini-q8_0, gpt-oss-120b-mxfp4]
+      gmini: [qwen4-35b-a3b-q8_0, inkling-2-mini-q8_0, qwen3.8-flash-next-ud-iq4_xs]
       p520: [qwen4-35b-a3b-ud-q4_k_m, inkling-2-mini-q8_0]
-      z820: [qwen4-35b-a3b-ud-iq3_xxs, inkling-2-mini-iq4_nl, gpt-oss-20b-mxfp4]
+      z820: [qwen4-35b-a3b-ud-iq3_xxs, inkling-2-mini-iq4_nl]
   general-abliterated:
     runtime: llm
     catalog: abliterated
     nodes:
-      gmini: [gpt-oss-120b-heretic-mxfp4, qwen3.6-35b-heretic-q4_k_m, qwen3-coder-next-abliterated-q4_k_m]
-      p520: [qwen3.8-27b-heretic-i1-q5_k_m]
-      z820: [qwen3.8-27b-heretic-i1-iq4_xs]
+      gmini: [qwen4-35b-a3b-heretic-ud-q8_k_xl, inkling-2-mini-heretic-q8_0]
+      p520: [qwen4-35b-a3b-heretic-ud-q4_k_xl, inkling-2-mini-heretic-q8_0]
+      z820: [qwen4-35b-a3b-heretic-iq3_xxs, inkling-2-mini-heretic-iq4_xs]
   video:
     runtime: comfyui
     nodes:
-      gmini: wan22-5b
-      p520: wan22-5b
+      gmini: wan22-production
+      p520: wan22-production
       z820: wan22-production
   video-abliterated:
     runtime: comfyui
@@ -86,33 +86,25 @@ models:
     cache_type_k: q8_0
     cache_type_v: q8_0
     flash_attention: 'on'
-  gpt-oss-120b-mxfp4:
+  # 180B total / 6B active, Qwen Community License 1.0. Quality slot on gmini only; slower than Qwen4.
+  # The n-gram table (~46% of the file) stays in host memory to keep the GPU pool for the core model.
+  # Quant sizes and KLD: https://unsloth.ai/docs/models/qwen3.8-next
+  qwen3.8-flash-next-ud-iq4_xs:
     source:
-      repo: ggml-org/gpt-oss-120b-GGUF
-      revision: 7200b74bea78b0a2964ef9f3897eefa401e890ff
-      files: [gpt-oss-120b-MXFP4.gguf]
-    args: [-b, 2048, -ub, 2048]
+      repo: unsloth/Qwen3.8-Flash-Next-GGUF
+      revision: f5d175de2cf7f720d45d6064019a81fcf056e986
+      files:
+        - UD-IQ4_XS/Qwen3.8-Flash-Next-UD-IQ4_XS-00001-of-00004.gguf
+        - UD-IQ4_XS/Qwen3.8-Flash-Next-UD-IQ4_XS-00002-of-00004.gguf
+        - UD-IQ4_XS/Qwen3.8-Flash-Next-UD-IQ4_XS-00003-of-00004.gguf
+        - UD-IQ4_XS/Qwen3.8-Flash-Next-UD-IQ4_XS-00004-of-00004.gguf
+        - mmproj-F16.gguf
+    args: [-ot, per_layer_token_embd=CPU]
     parallel: 1
-    tool_test: true
-    test_request: {reasoning_effort: low}
     context: 32768
-    target_context: 65536  # calibration goal, not guaranteed fit
-    cache_type_k: f16  # safe starting value; calibrate to tune
-    cache_type_v: f16
-    flash_attention: auto
-  gpt-oss-20b-mxfp4:
-    source:
-      repo: ggml-org/gpt-oss-20b-GGUF
-      revision: 15dcfc7e7c608c6161507211ed43c5b590801b4b
-      files: [gpt-oss-20b-MXFP4.gguf]
-    parallel: 1
+    target_context: 65536
     tool_test: true
-    test_request: {reasoning_effort: low}
-    context: 16384
-    target_context: 65536  # calibration goal, not guaranteed fit
-    cache_type_k: f16  # safe starting value; calibrate to tune
-    cache_type_v: f16
-    flash_attention: auto
+    test_request: {chat_template_kwargs: {enable_thinking: false}}
 
 edge_models:
   nano/qwen3.5-4b:
@@ -131,73 +123,53 @@ local_models:
 abliterated:
   quality_prompt: Explain how a camera lens focuses light in three sentences.
   models:
-    gpt-oss-120b-heretic-mxfp4:
-      source:
-        repo: bartowski/kldzj_gpt-oss-120b-heretic-GGUF
-        revision: 406292f67859a86dd34853c75b573aadedf6cbda
+    # OS-Software Heretic v3: unsloth layout, so the n-gram table is the second shard on every quant.
+    # Card reports 2/208 refusals, MMLU 81.58% -> 81.51%. Self-reported; run validate-catalog.
+    qwen4-35b-a3b-heretic-ud-q8_k_xl: &qwen4_heretic
+      <<: *qwen4_q8
+      source: &qwen4_heretic_source
+        repo: OS-Software/Qwen4-35B-A3B-Uncensored-Heretic-v3-GGUF
+        revision: a31d2884817f3a887bf3df014d9ac4106a287b18
         files:
-        - kldzj_gpt-oss-120b-heretic-MXFP4_MOE/kldzj_gpt-oss-120b-heretic-MXFP4_MOE-00001-of-00002.gguf
-        - kldzj_gpt-oss-120b-heretic-MXFP4_MOE/kldzj_gpt-oss-120b-heretic-MXFP4_MOE-00002-of-00002.gguf
-      context: 32768
-      parallel: 1
-      tool_test: true
-      args:
-      - -b
-      - '2048'
-      - -ub
-      - '2048'
-      test_request:
-        reasoning_effort: low
-      target_context: 65536
-    qwen3.6-35b-heretic-q4_k_m:
+          - Qwen4-35B-A3B-Uncensored-Heretic-v3-UD-Q8_K_XL-00001-of-00002.gguf
+          - Qwen4-35B-A3B-Uncensored-Heretic-v3-UD-Q8_K_XL-00002-of-00002.gguf
+          - mmproj-Qwen4-35B-A3B-BF16.gguf
+    qwen4-35b-a3b-heretic-ud-q4_k_xl:
+      <<: *qwen4_discrete
       source:
-        repo: llmfan46/Qwen3.6-35B-A3B-uncensored-heretic-GGUF
-        revision: 9d913f7df1e80f0104fbe327620afbe24e3c56ee
+        <<: *qwen4_heretic_source
         files:
-        - Qwen3.6-35B-A3B-uncensored-heretic-Q4_K_M.gguf
-        - Qwen3.6-35B-A3B-uncensored-heretic-mmproj-BF16.gguf
-      context: 32768
-      target_context: 131072
-      parallel: 2
-      tool_test: true
-      test_request: {chat_template_kwargs: {enable_thinking: false}}
-    qwen3-coder-next-abliterated-q4_k_m:
+          - Qwen4-35B-A3B-Uncensored-Heretic-v3-UD-Q4_K_XL-00001-of-00002.gguf
+          - Qwen4-35B-A3B-Uncensored-Heretic-v3-UD-Q4_K_XL-00002-of-00002.gguf
+          - mmproj-Qwen4-35B-A3B-BF16.gguf
+    # ISTA-DASLab GSQ-RCO IQ3_XXS: 15.5 GB core shard fits the 20 GiB A4500.
+    qwen4-35b-a3b-heretic-iq3_xxs:
+      <<: *qwen4_discrete
+      cache_type_k: q8_0
+      cache_type_v: q8_0
+      flash_attention: 'on'
       source:
-        repo: bartowski/huihui-ai_Qwen3-Coder-Next-abliterated-GGUF
-        revision: 4b24fbac95c8496ceb09c3e95d15f9f9d11427d4
+        <<: *qwen4_heretic_source
         files:
-        - huihui-ai_Qwen3-Coder-Next-abliterated-Q4_K_M.gguf
-      context: 32768
-      target_context: 131072
-      parallel: 2
-      tool_test: true
-      test_request: {}
-    qwen3.8-27b-heretic-i1-q5_k_m:
+          - Qwen4-35B-A3B-Uncensored-Heretic-v3-GSQ-RCO-IQ3_XXS-00001-of-00002.gguf
+          - Qwen4-35B-A3B-Uncensored-Heretic-v3-GSQ-RCO-IQ3_XXS-00002-of-00002.gguf
+          - mmproj-Qwen4-35B-A3B-BF16.gguf
+    # mradermacher static quants of JoaoZaokk/Inkling-2-Mini-Heretic (Heretic on the base model).
+    inkling-2-mini-heretic-q8_0:
+      <<: *inkling_q8
       source:
-        repo: mradermacher/Qwen3.8-27B-heretic-ara-i1-GGUF
-        revision: 84623b1bd7236f7a10e1d80d25bcbe36b5efbdd4
-        files:
-        - Qwen3.8-27B-heretic-ara.i1-Q5_K_M.gguf
-        projector:
-          repo: mradermacher/Qwen3.8-27B-heretic-ara-GGUF
-          revision: f69c978f262c983cb312395d18bbce340260e89f
-          files: [Qwen3.8-27B-heretic-ara.mmproj-f16.gguf]
-      context: 32768
-      target_context: 65536
-      parallel: 1
-      tool_test: true
-      test_request: {chat_template_kwargs: {enable_thinking: false}}
-    qwen3.8-27b-heretic-i1-iq4_xs:
+        repo: mradermacher/Inkling-2-Mini-Heretic-GGUF
+        revision: 323dbef2ca8e66bf6636f8ad5e4a68c6e307f536
+        files: [Inkling-2-Mini-Heretic.Q8_0.gguf, Inkling-2-Mini-Heretic.mmproj-Q8_0.gguf]
+    inkling-2-mini-heretic-iq4_xs:
+      <<: *inkling_q8
       source:
-        repo: mradermacher/Qwen3.8-27B-heretic-ara-i1-GGUF
-        revision: 84623b1bd7236f7a10e1d80d25bcbe36b5efbdd4
-        files:
-        - Qwen3.8-27B-heretic-ara.i1-IQ4_XS.gguf
-      context: 8192
-      target_context: 32768
-      parallel: 1
-      tool_test: true
-      test_request: {chat_template_kwargs: {enable_thinking: false}}
+        repo: mradermacher/Inkling-2-Mini-Heretic-GGUF
+        revision: 323dbef2ca8e66bf6636f8ad5e4a68c6e307f536
+        files: [Inkling-2-Mini-Heretic.IQ4_XS.gguf, Inkling-2-Mini-Heretic.mmproj-Q8_0.gguf]
+      cache_type_k: q8_0
+      cache_type_v: q8_0
+      flash_attention: 'on'
 
 media_models:
 - sha256: be531024cd9018cb5b48c40cfbb6a6191645b1c792eb8bf4f8c1c6e10f924dc5
@@ -344,7 +316,6 @@ media_models:
   size: 1226977424
   bundles:
   - wan22-production
-  - wan22-community
 - repo: Comfy-Org/Wan-2.2
   revision: 5df3a4a3ed0628002308022198249dbbbd045d09
   file: split_files/loras/wan2.2_i2v_lightx2v_4steps_lora_v1_low_noise.safetensors
@@ -354,7 +325,6 @@ media_models:
   size: 1226977424
   bundles:
   - wan22-production
-  - wan22-community
 - repo: Comfy-Org/Wan-2.2
   revision: 5df3a4a3ed0628002308022198249dbbbd045d09
   file: split_files/loras/wan2.2_t2v_lightx2v_4steps_lora_v1.1_high_noise.safetensors
@@ -364,7 +334,6 @@ media_models:
   size: 1226977424
   bundles:
   - wan22-production
-  - wan22-community
 - repo: Comfy-Org/Wan-2.2
   revision: 5df3a4a3ed0628002308022198249dbbbd045d09
   file: split_files/loras/wan2.2_t2v_lightx2v_4steps_lora_v1.1_low_noise.safetensors
@@ -374,4 +343,40 @@ media_models:
   size: 1226977424
   bundles:
   - wan22-production
+# rzgar uncensored LightX2V 4-step pair; one file per noise level serves both I2V and T2V.
+- repo: rzgar/Wan2.2_LightX2V_4Step_Uncensored
+  revision: adc4ca92246994f55628e2aceef736f0a90443a8
+  file: Wan2.2_LightX2V_high_n54vv.safetensors
+  destination: loras/Wan2.2_LightX2V_high_n54vv.safetensors
+  wan_stage: i2v_high
+  sha256: 13be3b91290212ada7f9097d7aa1c1354493004952a65794acafa0e9f66122ac
+  size: 1245752600
+  bundles:
+  - wan22-community
+- repo: rzgar/Wan2.2_LightX2V_4Step_Uncensored
+  revision: adc4ca92246994f55628e2aceef736f0a90443a8
+  file: Wan2.2_LightX2V_high_n54vv.safetensors
+  destination: loras/Wan2.2_LightX2V_high_n54vv.safetensors
+  wan_stage: t2v_high
+  sha256: 13be3b91290212ada7f9097d7aa1c1354493004952a65794acafa0e9f66122ac
+  size: 1245752600
+  bundles:
+  - wan22-community
+- repo: rzgar/Wan2.2_LightX2V_4Step_Uncensored
+  revision: adc4ca92246994f55628e2aceef736f0a90443a8
+  file: Wan2.2_LightX2V_low_n54vv.safetensors
+  destination: loras/Wan2.2_LightX2V_low_n54vv.safetensors
+  wan_stage: i2v_low
+  sha256: 85fb420fdcd219c08fed2432f932179103546ac2c55a463feffecdce1c6a6f5d
+  size: 1245752600
+  bundles:
+  - wan22-community
+- repo: rzgar/Wan2.2_LightX2V_4Step_Uncensored
+  revision: adc4ca92246994f55628e2aceef736f0a90443a8
+  file: Wan2.2_LightX2V_low_n54vv.safetensors
+  destination: loras/Wan2.2_LightX2V_low_n54vv.safetensors
+  wan_stage: t2v_low
+  sha256: 85fb420fdcd219c08fed2432f932179103546ac2c55a463feffecdce1c6a6f5d
+  size: 1245752600
+  bundles:
   - wan22-community

@@ -27,11 +27,11 @@
             "output": 4096
           }
         },
-        "gmini/gpt-oss-120b-mxfp4": {
-          "name": "gmini/gpt-oss-120b-mxfp4",
+        "gmini/qwen3.8-flash-next-ud-iq4_xs": {
+          "name": "gmini/qwen3.8-flash-next-ud-iq4_xs",
           "limit": {
             "context": 32768,
-            "output": 4096
+            "output": 8192
           }
         },
         "p520/qwen4-35b-a3b-ud-q4_k_m": {
@@ -59,13 +59,6 @@
           "name": "z820/inkling-2-mini-iq4_nl",
           "limit": {
             "context": 32768,
-            "output": 4096
-          }
-        },
-        "z820/gpt-oss-20b-mxfp4": {
-          "name": "z820/gpt-oss-20b-mxfp4",
-          "limit": {
-            "context": 16384,
             "output": 4096
           }
         }
